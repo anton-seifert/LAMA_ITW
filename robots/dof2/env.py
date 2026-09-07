@@ -1,3 +1,5 @@
+from pathlib import Path
+from shared.paths import project_path
 import gymnasium as gym
 import numpy as np
 import mujoco
@@ -24,7 +26,7 @@ class RobotWorldEnv(gym.Env):
         
 
         #load model from Path
-        self.model = mujoco.MjModel.from_xml_path(self.model_path)
+        self.model = mujoco.MjModel.from_xml_path(str(project_path(self.model_path)))
         self.data = mujoco.MjData(self.model)
 
         self.target_pos = np.array([1,1,1]) # just for initialition
@@ -241,7 +243,7 @@ class RobotWorldEnv(gym.Env):
         max_range = sum(lenghts)
         phi = self.np_random.uniform(low=0, high= 2*np.pi)
         theta= 0
-        if(self.model_path == "assets/test_robot.xml"):
+        if(Path(self.model_path).name == "test_robot.xml"):
             theta = np.pi/2 
         elif(self.model == "assets/test_robot_3DOF"):
             theta = self.np_random.uniform(low=0, high= np.pi/2)

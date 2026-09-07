@@ -1,37 +1,128 @@
 # LAMA_ITW
-Into The Wild Project of LAMA, Robotics with Reeinforcement Learning
 
+Robotics with reinforcement learning in MuJoCo: 2DOF, 3DOF, and an experimental continuum robot.
 
-How to install:
-We are using Python 3.12
-To set up Venv use: 
-"python3.12 -m venv .venv"
-activate venv with "source ..../bin/activate"
-"pip install -r requirements.txt"
+## Setup
 
-after installing new packages, update requirements.txt with "pip freeze > requirements.txt"
+Use Python 3.12. Run the commands below from the repository root.
 
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
 
-Opening Robot XML in MuJoCo Viewer:
-python -m mujoco.viewer --mjcf=assets/robot_file_name_here
+For a CPU-only installation:
 
-Opening Optuna Dashboard:
-optuna-dashboard sqlite:///optuna_tune.db
+```bash
+python -m pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+python -m pip install -r requirements_only_cpu.txt
+```
 
-# General Infos:
-- We trained 3 different Robots: 2DOF,3DOF and a ContiuumsRobot
-- Each one has his own config, train, env file.
-- The ContinuumsRobot is still in development, so the files are found in its respective feature branch.
-- Our models are saved and differentiated by their timestamp, so for loading our models, you've got to recreate our folder structure. This is easiest done by launching(run.py, run3DOF.py) a full training cycle and terminating it after the first evalCallback. (might have to comment out WandB Init or run without tracking(3))
-- best models(config, zip, vecnorm) and further videos are found in Media&Models folder
+Training uses Weights & Biases. Configure your account for tracking, or set
+`WANDB_MODE=disabled` to run without uploading a training run.
 
-# General Structure:
-- the run(...).py runs a whole training run. Includes: loading configurations, launching training, creating vecEnvs, testing the Modell against our testset and Rendering one Example
-- the config(...) includes hyperparam for PPO and SAC and the factors/weights for the different rewards. (We mostly used PPO)
-- train(...).py launches the envs depending on the PC, calls EvalCallbacks and Callbacks for saving the bestModel and corisponding vecNorm data, also Callback for Stopping the Training after no Improvement. Also the Connection to Weights&Biases is initialized(might have to comment that out if you want to test on your own)
-- (...)_env.py is our custom env, connects the gym env with the mujocoEnv. The robot starts in a safe random configuration and the target is also placed at random. For each Step the rewards are calculated based on distance to target, distance to floor, action delta, joint limits etc. The episode is truncated if there is no distance improvement after set timesteps. The Max_timesteps help against RewardHacking. The distance_target is a relative vektor in between the TCP and Target, trough Matrixmulitplication the Coord Sys is shifted into the TCP, this helps against Overfitting and the Normalizatin not explodign when seeing unfamiliar Targetvectors.
-- render.py can render 2DOF/3DOF/Coninuumsenvs, creates a new env and renders the the result of the polcicy in Mujoco Viewer. It is possible to define Start Config of the robot and Target Position, also returns key metrics for debugging. A Grapgh of all the different rewards is returned, quite useful for rewardTuning.
-- testing(...).py tests the policy on a test set of ca. 500 cases, theses cases are random configs evenly spaced through the whole config/work space of the robot. Returns succes rate and other metrics, the failed runs can be rewatched if wanted.
+## Robot packages
+
+```text
+robots/
+    dof2/       config.py, env.py, train.py, run.py
+    dof3/       config.py, env.py, train.py, run.py, testing.py, test_set.py, tune.py
+    conti/      config.py, env.py, train.py, run.py
+shared/
+    render.py   rendering for all three robots
+    utils.py    normalization callback, evaluation metrics, reward plotting
+    paths.py    repository-relative asset resolution
+    models.py   policy and matching normalization paths
+assets/         MuJoCo XML models, including continuum experiments
+Media&Models/   archived trained models, their configs/normalization, and videos
+tests/         package and pipeline smoke tests
+```
+
+Each robot has a tracked `config.py` containing `Settings`. Adjust this file for
+your machine and experiment, or pass a configuration dictionary to its `main`
+or `train` function. The configs contain algorithm hyperparameters, reward
+weights, environment settings, and a run timestamp. The 3DOF config also defines
+separate target-angle ranges for training and evaluation.
+
+The old `envs/`, `train/`, `testing/`, and `configurations/` modules have moved into
+these packages. For example, `envs.DOF3_env` is now `robots.dof3.env`, and
+`testing.testing3DOF` is now `robots.dof3.testing`. Local configs from an older
+checkout should be copied into the corresponding robot's `config.py` before
+removing the old local files. Archived model configs remain alongside their models.
+
+## Training and evaluation
+
+```bash
+python -m robots.dof2.run
+python -m robots.dof3.run
+python -m robots.conti.run
+```
+
+The 2DOF runner trains and renders. The 3DOF runner trains, evaluates against its
+approximately 500 saved start configurations, and renders. Continuum currently
+runs training only; it has no dedicated saved evaluation set yet. Use
+`python -m robots.<robot>.train` to run only that robot's training stage.
+
+Training creates vectorized environments, saves the best model together with
+its `VecNormalize` statistics, and uses evaluation callbacks and early stopping.
+Output locations remain under `models/`, `monitor_logs/`, and `tensorboard/`
+relative to the working directory. Keep running training from the repository root.
+XML asset paths are resolved relative to the repository even when the process
+starts elsewhere.
+
+```bash
+python -m robots.dof3.testing --timestamp YOUR_RUN_TIMESTAMP --no-replay
+python -m robots.dof3.testing --model "Media&Models/3DOF/Model/best_model.zip" --no-replay
+python -m robots.dof3.tune
+```
+
+Omit `--no-replay` to be prompted to replay failed evaluations. Optuna stores its
+study in `optuna_tune.db`. If installed separately, `optuna-dashboard
+sqlite:///optuna_tune.db` opens the dashboard.
+
+## Rendering saved policies
+
+```bash
+python -m shared.render dof2 --model "Media&Models/2DOF/Model/best_model.zip"
+python -m shared.render dof3 --timestamp YOUR_RUN_TIMESTAMP --mode video
+python -m shared.render conti --timestamp YOUR_RUN_TIMESTAMP
+python -m mujoco.viewer --mjcf=assets/continuums_robot.xml
+```
+
+An explicit policy ZIP loads `vec_normalize.pkl` from the same directory. A
+timestamp resolves both files under
+`models/<ALGO>_training/best_models/best_model_<TIMESTAMP>/`. Model directories
+no longer need to be recreated just to render an archived policy.
+
+The command-line renderer uses the robot's current config. For reproduction of
+an archived experiment, load its adjacent configuration snapshot explicitly:
+
+```python
+import runpy
+from shared.render import render
+
+config = runpy.run_path("Media&Models/3DOF/Model/config_3DOF.py")["Settings"]
+render(config=config, trained_model_path="Media&Models/3DOF/Model/best_model.zip")
+```
+
+Each robot keeps its own observation/action format and reward behavior. Existing
+models require the corresponding environment and matching normalization data.
+The continuum environment uses actuator measurements and has different
+observations from 3DOF.
+
+## Verification
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+The tests check all robot environments, config and XML loading from another
+working directory, module entry points, spawned environment processes, archived model loading,
+saved 3DOF evaluation, and short PPO
+training/checkpoint round trips for each robot. The training tests use one
+in-process environment and replace W&B calls; renderer tests replace the GUI,
+plotting, and delays while exercising policy loading and rollout logic.
 
 # Results:
 ## 2DOF:

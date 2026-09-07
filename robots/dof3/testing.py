@@ -1,3 +1,5 @@
+from pathlib import Path
+from shared.models import model_paths
 import numpy as np
 from stable_baselines3.common.vec_env import VecNormalize
 from stable_baselines3.common.env_util import make_vec_env
@@ -8,11 +10,8 @@ import os
 import sys
 from typing import Optional
 
-current_dir = os.path.dirname(os.path.abspath(__file__))
-parent_dir = os.path.dirname(current_dir)
-sys.path.append(parent_dir)
-from envs.test_env import RobotWorldEnv as DOF2_env
-from envs.DOF3_env import RobotWorldEnv as DOF3_env
+from robots.dof2.env import RobotWorldEnv as DOF2_env
+from robots.dof3.env import RobotWorldEnv as DOF3_env
 
 ALGO_MAP = {
    "PPO": PPO,
@@ -22,8 +21,8 @@ ALGO_MAP = {
 }
 
 ENV_MAP = {
-    "assets/test_robot.xml" : DOF2_env,
-    "assets/test_robot_3DOF.xml" : DOF3_env
+    "test_robot.xml" : DOF2_env,
+    "test_robot_3DOF.xml" : DOF3_env
 }
 
 
@@ -31,15 +30,16 @@ ENV_MAP = {
 
 
 
-def test(start_configs: np.array, general_config: dict, timestamp: Optional[str] = None, anchor : Optional[bool] = False):
+def test(start_configs: np.array, general_config: dict, timestamp: Optional[str] = None, anchor : Optional[bool] = False,
+         trained_model_path: Optional[str] = None, replay_failures: bool = True):
     #reading from gereral_cofig
-    env = general_config.get("robot_model_path")
+    env = Path(general_config["robot_model_path"]).name
     algo = general_config.get("algo")
 
     if timestamp is None:
         timestamp = general_config.get("timestamp")
 
-    trained_model_path = f"models/{algo}_training/best_models/best_model_{timestamp}/best_model.zip"
+    trained_model_path, stats_path = model_paths(general_config, timestamp, trained_model_path)
 
     #deciding render mode wether its rewatch of failed episodes
     if anchor == True:
@@ -63,7 +63,6 @@ def test(start_configs: np.array, general_config: dict, timestamp: Optional[str]
     )
 
     #normalize_vec_env  
-    stats_path = f"models/{algo}_training/best_models/best_model_{timestamp}/vec_normalize.pkl"
     if os.path.exists(stats_path):
         print(f"Lade Normalisierungs-Stats von {stats_path}...")
         env = VecNormalize.load(stats_path, env)
@@ -137,8 +136,11 @@ def test(start_configs: np.array, general_config: dict, timestamp: Optional[str]
     print(f"succes_rate: {success_rate*100}%")
     print(f"mean steps: {mean_steps}")
 
+    env.close()
     if anchor == True:
         return
+    if not replay_failures:
+        return mean_reward, success_rate, mean_duration_in_target, mean_distance, std_distance
     
     try:
         # Wartet 30 Sekunden auf Input
@@ -150,7 +152,7 @@ def test(start_configs: np.array, general_config: dict, timestamp: Optional[str]
 
     if answer == "yes" or answer ==  "y":
         print("rendering failed episodes")
-        test(start_configs= failed_runs, general_config= general_config, timestamp= timestamp, anchor= True)
+        test(start_configs= failed_runs, general_config= general_config, timestamp= timestamp, anchor= True, trained_model_path=trained_model_path)
     else:
         print("closing now...")
     
@@ -158,6 +160,15 @@ def test(start_configs: np.array, general_config: dict, timestamp: Optional[str]
 
 
 if __name__ == "__main__":
-    from configurations.config_3DOF import Settings as general_config
-    from testing.test_set_3DOF import test_start_config
-    test(start_configs= test_start_config, timestamp="20260214-100213", general_config = general_config)
+    import argparse
+    from robots.dof3.config import Settings as general_config
+    from robots.dof3.test_set import test_start_config
+
+    parser = argparse.ArgumentParser(description="Evaluate a 3DOF policy on the saved test set.")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--model", help="Policy ZIP with adjacent vec_normalize.pkl.")
+    source.add_argument("--timestamp", help="Timestamp under models/.")
+    parser.add_argument("--no-replay", action="store_true", help="Do not prompt to replay failures.")
+    args = parser.parse_args()
+    test(start_configs=test_start_config, general_config=general_config,
+         timestamp=args.timestamp, trained_model_path=args.model, replay_failures=not args.no_replay)

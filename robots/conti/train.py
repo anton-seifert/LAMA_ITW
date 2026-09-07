@@ -1,3 +1,4 @@
+from pathlib import Path
 from stable_baselines3 import PPO, SAC, TD3, DDPG
 from stable_baselines3.common.env_checker import check_env
 from stable_baselines3.common.vec_env import VecNormalize, SubprocVecEnv, VecMonitor, DummyVecEnv
@@ -8,7 +9,7 @@ from typing import Optional, Type
 import wandb
 from wandb.integration.sb3 import WandbCallback
 from stable_baselines3.common.vec_env import VecVideoRecorder, DummyVecEnv
-from utils import AutoSaveVecNormalize
+from shared.utils import AutoSaveVecNormalize
 
 
 import os
@@ -17,12 +18,8 @@ import time
 
 
 
-#Add parent directory to sys.path to resolve cross-directory imports from sibling packages
-current_dir = os.path.dirname(os.path.abspath(__file__))
-parent_dir = os.path.dirname(current_dir)
-sys.path.append(parent_dir)
 
-from envs.conti_env import RobotWorldEnv
+from robots.conti.env import RobotWorldEnv
 
 
 ALGO_MAP = {
@@ -83,7 +80,7 @@ def train(config: Optional[dict] = None):
         monitor_gym= False, #true if you want to upload every video done in training
         reinit= True
     )
-    wandb.save("configurations/config_conti.py", base_path="configurations", policy="now")
+    wandb.save(str(Path(__file__).with_name("config.py")), base_path=str(Path(__file__).parent), policy="now")
 
     print("\ncreating CONTROL env:")
     env_control = Env_Class(config=config)
@@ -173,7 +170,8 @@ def train(config: Optional[dict] = None):
     vec_train_env.close()
     vec_check_env.close()
 
-if __name__ == '__main__':
-
-
-   train(RobotWorldEnv)
+if __name__ == "__main__":
+    import argparse
+    from robots.conti.config import Settings
+    argparse.ArgumentParser(description="Train the conti robot.").parse_args()
+    train(Settings)

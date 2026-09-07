@@ -1,3 +1,5 @@
+from pathlib import Path
+from shared.paths import project_path
 import gymnasium as gym
 import numpy as np
 import mujoco
@@ -9,9 +11,9 @@ import time
 
 
 class RobotWorldEnv(gym.Env):
-    #TODO: delete unnessary prints
-    def __init__(self, config: Optional[dict] = None, render_mode: Optional[str] = None):
-        print("creating Conti_env...")
+    
+    def __init__(self, config: Optional[dict] = None, render_mode: Optional[str] = None, target_angle: Optional[float] = None):
+        print("creating 3DOF_env...")
         #LOAD Variables from config
         #first value = key from dict, second value fallback default value
         self.model_path = config.get("robot_model_path")
@@ -28,18 +30,18 @@ class RobotWorldEnv(gym.Env):
         self.singularity_reward_factor = config.get("singularity_reward_factor")
         self.crash_reward_factor = config.get("crash_reward")
         self.floor_distance_reward_factor = config.get("floor_distance_reward")
+        self.target_angle = target_angle
 
         self.options = None
 
         #load model from Path
-        self.model = mujoco.MjModel.from_xml_path(self.model_path)
+        self.model = mujoco.MjModel.from_xml_path(str(project_path(self.model_path)))
         self.data = mujoco.MjData(self.model)
         self.floor_id = self.model.geom("floor").id
+        self.link1_id = self.model.site("site_link1").id
         self.tcp_id = self.model.site("tcp").id
-        #TODO: maybe add second pair of sensors
         self.gyro_id = self.model.sensor("gyro").id
         self.accel_id = self.model.sensor("accel").id
-
         self.floor_level = self.model.geom_pos[self.floor_id][2]
 
         self.target_pos = np.array([])
@@ -48,12 +50,12 @@ class RobotWorldEnv(gym.Env):
         self.info = {}  #just for initaliation, later on gets filled with for tracking succes
         self.rewards = {} #might be useful for tracking later on
         #self.max_energy = np.sum(np.square(self.model.actuator_ctrlrange[:,1]))
-        self.last_action = np.array([0,0,0,0])
+        self.last_action = np.array([0,0,0])
         self.total_distance = 0
 
         self.viewer = None
         self.render_mode = render_mode
-        #print("lala1")
+
         # Define what the agent can observe
         # Dict space gives us structured, human-readable observations
 
@@ -67,63 +69,81 @@ class RobotWorldEnv(gym.Env):
         kinematic: 3 TCP pos, xyz
         target: 3 Target_pos xyz
         # """
-        #(pos, vel, torque, action)*4 motors
-        number_of_agent_observations = 4*self.model.nu
+        # Angle Pos(sin and cos), angle vel, angle acc, actions
+        number_of_agent_observations = self.model.nq + 4*self.model.nv
         #print(f"number of agent observations {number_of_agent_observations}")
         self.observation_space = gym.spaces.Dict(
             {
-                #Joint angles, joint vel, join acc
-                "agent": gym.spaces.Box(low=-np.inf, high=np.inf, shape=(number_of_agent_observations, ), dtype=np.float32),
+                #Joint angles, joint vel, join acc   
+                "agent": gym.spaces.Box(low=-np.inf, high=np.inf, shape=(number_of_agent_observations, ), dtype=np.float32), 
 
-                #sensor data, tcp acc
+                #sensor data, tcp acc, (later on maybe IMU)
                 "sensors": gym.spaces.Box(low=-np.inf, high=np.inf, shape=(self.data.sensordata.shape[0],), dtype = np.float32),
 
-                #Target Pos
-                "target": gym.spaces.Box(low=-np.inf,high=np.inf, shape=(3,), dtype=np.float64),  # [x, y, z] coordinates
-
-
-                #TODO: maybe add tcp with strong noise or approximation
                 #has to be determined by inverse kinematics in reality
-                #"tcp_pos": gym.spaces.Box(low=-np.inf, high=np.inf, shape=(3,), dtype = np.float32),
-                #distance between TCP and Target
-                #"distance": gym.spaces.Box(low=-np.inf,high=np.inf, shape=(3,), dtype=np.float64),  # [x, y, z] coordinates
+                "tcp_pos": gym.spaces.Box(low=-np.inf, high=np.inf, shape=(3,), dtype = np.float32),
+
+                #Target Pos
+                #"target": gym.spaces.Box(low=-np.inf,high=np.inf, shape=(3,), dtype=np.float64),  # [x, y, z] coordinates
+
+                #distance between TCP and Target, and L2 Norm of distance
+                "distance": gym.spaces.Box(low=-np.inf,high=np.inf, shape=(4,), dtype=np.float64),  # [x, y, z] coordinates
+
 
             }
         )
 
-        # Define what actions are available
+        # Define what actions are available 
         number_of_actuators = self.model.nu
         #print(f"number of actuators {number_of_actuators}")
         self.action_space = gym.spaces.Box(low=-1, high=1, shape=(number_of_actuators,), dtype=np.float32)   # motor drehmoment normalized
-        print("init finished")
 
 
+        
     def _get_obs(self):
         """Convert internal state to observation format.
 
         Returns:
             dict: Observation with agent and target positions
-        """
+        """ 
+        
 
-        agent_obs = np.concatenate([self.data.actuator_length.flat[:], #motor pos, tendon_length would return measurements, that arent measureable in the realitily e.g. when there is slack in the tendon
-                                    self.data.actuator_velocity.flat[:], #motor vel
-                                    self.data.actuator_force.flat[:], #motor torque
+        qpos = self.data.qpos
+        qpos_sin = np.sin(qpos) #pos is continuous no jumps at 180° etc
+        qpos_cos = np.cos(qpos)
+       
+        
+
+        agent_obs = np.concatenate([qpos_sin.flat[:], 
+                                    qpos_cos.flat[:],
+                                    self.data.qvel.flat[:], 
+                                    self.data.qacc.flat[:],
                                     self.last_action.flat[:]]).astype(np.float32)
-
+        
         sensors_obs = np.concatenate([self.data.sensordata]).astype(np.float32)
-        #TODO: if tcp activate in obs
-        #tcp_pos_obs = self.data.site_xpos[self.tcp_id].copy().astype(np.float32)
 
-        #distance_obs = self.target_pos-tcp_pos_obs
+        #TCP Obs
+        tcp_pos_obs = self.data.site_xpos[self.tcp_id].copy().astype(np.float32)
 
+        #raw relative target vector equals direction
+        relative_target_vector = self.target_pos-tcp_pos_obs
+         # Rotation der Hand (TCP) holen
+        tcp_rot = self.data.site_xmat[self.tcp_id].reshape(3, 3)
+        # Ins lokale System der Hand rotieren (Transponierte Matrix)
+
+        relative_target_vec_local = tcp_rot.T@relative_target_vector 
+        #raw distance equals pull towards target
+        L2_distance = np.linalg.norm(relative_target_vec_local)
+
+        distance_obs = np.concatenate([relative_target_vec_local.flat[:], [L2_distance]])        
+                                    
 
         return {"agent": agent_obs,
                 "sensors": sensors_obs,
-                #"tcp_pos": tcp_pos_obs,
-                "target": self.target_pos,
-                #"distance" : distance_obs
-                }
-
+                "tcp_pos": tcp_pos_obs,
+                #"target": self.target_pos,
+                "distance" : distance_obs}
+    
     def _get_info(self):
         """Compute auxiliary information for debugging.
 
@@ -131,9 +151,9 @@ class RobotWorldEnv(gym.Env):
             dict: Info about KPIs like distance, energy...
         """
         return self.info
+    
 
-
-
+    
     def reset(self, seed: Optional[int] = None, options: Optional[dict] = None):
         """Start a new episode.
 
@@ -147,31 +167,26 @@ class RobotWorldEnv(gym.Env):
         # IMPORTANT: Must call this first to seed the random number generator
         super().reset(seed=seed)
         mujoco.mj_resetData(self.model, self.data)  # hard reset full simulator state
-        #print("wir sind in der reset")
+
 
         self.steps_passed = 0
         self.steps_passed_in_goal_range_total = 0
-        self.last_action = np.array([0,0,0,0])
+        self.last_action = np.array([0,0,0])
 
         # start the robot in a random configuration(radnom pos and speed)
-        #TODO: das geht noch deutlich besser in dem man so antagonistische paare bildet
+        #get joint_limits
         if(self.options is None):
             for i in range(100):
-                #radnom torques
-                #print("lala2")
-                random_action = self.np_random.uniform(0, 1, size=self.model.nu)*5
-                self.data.ctrl[:] = random_action
-
-                #let the robot reach stable pos
-                for _ in range(50):
-                    mujoco.mj_step(self.model, self.data)
-                    #print("lala3")
-
-                    #break if already at rest
-                    kinetic_energy = 0.5 * np.sum(self.data.qvel**2)
-                    if kinetic_energy < 0.5:
-                        #print("stable pos found")
-                        break
+                margin = np.deg2rad(46)
+                joint_range_limits = self.model.jnt_range #[[low1,high1][low2,high2]]
+                #generate reandom staring pos with margin, high-maring, low +margin
+                random_pos = self.np_random.uniform(low = joint_range_limits[:,0]+margin, high= joint_range_limits[:,1]-margin, size=self.model.nv)
+                
+                random_vel = self.np_random.uniform(low = -1, high= 1, size= self.model.nv)
+                #write new positions to data with [:]
+                self.data.qpos[:] = random_pos
+                self.data.qvel[:] = random_vel
+                mujoco.mj_forward(self.model, self.data)
 
                 #if configuration is okay, break out of for loop
                 if(self.check_floor_collision() == False):
@@ -179,22 +194,17 @@ class RobotWorldEnv(gym.Env):
 
             else: #run if foor loop doesnt break
                 print("no random position found")
-                self.data.ctrl[:] = np.array([0,0,0,0])
+                pos = np.array([0, -1.7 , 2])
+                random_vel = self.np_random.uniform(low = -1, high= 1, size= self.model.nv)
+
+                self.data.qpos[:] = pos
+                self.data.qvel[:] = random_vel
                 mujoco.mj_forward(self.model, self.data)
         else:
-            print("starting from options")
-            self.data.ctrl[:] = self.options["start_torque"]
-
-            #let the robot reach stable pos
-            for _ in range(50):
-                mujoco.mj_step(self.model, self.data)
-
-                #break if already at rest
-                kinetic_energy = 0.5 * np.sum(self.data.qvel**2)
-                if kinetic_energy < 0.5:
-                    break
-
-        mujoco.mj_forward(self.model, self.data)
+            #print("starting from options")
+            self.data.qpos[:] = self.options["start_pos"]
+            self.data.qvel[:] = self.options["start_vel"]
+            mujoco.mj_forward(self.model, self.data)
 
 
 
@@ -220,14 +230,14 @@ class RobotWorldEnv(gym.Env):
             mocap_id = self.model.body_mocapid[body_id]
 
         if mocap_id != -1:
-            self.data.mocap_pos[mocap_id] = self.target_pos
+            self.data.mocap_pos[mocap_id] = self.target_pos 
             # update kinematics
-
+             
 
         mujoco.mj_forward(self.model, self.data)
+        
 
-
-
+        
         self.info["best_distance_step"] = 0
         self.entry_in_goal_space_step = 0
         self.info["reached_target"] = False
@@ -236,7 +246,11 @@ class RobotWorldEnv(gym.Env):
         self.info["start_vel"] = self.data.qvel.tolist()
         self.info["target"] = self.target_pos
 
-
+        #warm up
+        for _ in range(5):
+            #calculates generalized forces to keep robot stable while warm up
+            self.data.ctrl[:] = self.data.qfrc_bias[:self.model.nu]
+            mujoco.mj_step(self.model, self.data)
 
         tcp_pos = self.data.site("tcp").xpos
         distance = np.linalg.norm(tcp_pos - self.target_pos)
@@ -246,14 +260,14 @@ class RobotWorldEnv(gym.Env):
         info = self._get_info()
 
         return observation, info
+    
 
-
-
+    
     def step(self, action):
         """Execute one timestep within the environment.
 
         Args:
-            action: The action to take
+            action: The action to take 
 
         Returns:
             tuple: (observation, reward, terminated, truncated, info)
@@ -280,9 +294,9 @@ class RobotWorldEnv(gym.Env):
             terminated = True
         else:
             self.info["floor_crash"] = False
+        
 
-
-
+        
         # Check if agent reached the target
         if (distance < self.goal_distance):
             reached_target = True
@@ -292,7 +306,7 @@ class RobotWorldEnv(gym.Env):
                 self.entry_in_goal_space_step = self.steps_passed
         else:
             reached_target = False
-
+        
         #terminates if tcp stayed in target range for set duration of steps
         if((self.steps_passed - self.entry_in_goal_space_step >= self.duration_in_target) and (reached_target == True)):
             stayed_in_target = True
@@ -319,6 +333,7 @@ class RobotWorldEnv(gym.Env):
         if self.last_action is not None:
             energy = np.sum(np.square(self.last_action - action))
             self.last_action = action
+
         else:
             energy = np.sum(np.square(action))
             self.last_action = action
@@ -335,7 +350,7 @@ class RobotWorldEnv(gym.Env):
                     "stayed_in_target" : stayed_in_target,
                     "total_steps_passed_in_goal_range" :  self.steps_passed_in_goal_range_total
                     })
-
+        
         #render if render_mode is specified, skip if none
         if self.render_mode == "human":
             self.render()
@@ -347,13 +362,13 @@ class RobotWorldEnv(gym.Env):
         info = self.info
 
         return observation, reward, terminated, truncated, info
-
+    
     def calculate_reward(self, measurements: dict):
             self.rewards = {}
-
+            
             #distance scales with steps passed
             # HACK: should scale with timesteps, better with timesteps passed without entering goal space
-
+            
             self.rewards["distance_reward"] = -self.distance_reward_factor*np.log(measurements["distance"])
 
             #crash, contact with floor
@@ -365,8 +380,8 @@ class RobotWorldEnv(gym.Env):
             #punishment for getting close to floor
             exponential_floor_distance = -self.floor_distance_reward_factor*np.exp(-self.calculate_floor_distance())
             self.rewards["floor_distance"] = np.sum(exponential_floor_distance)
-
-            #energy
+            
+            #energy  
             self.rewards["energy_reward"] = -self.energy_reward_factor*measurements["energy"]*10*np.exp(-measurements["distance"])-(measurements["energy"]*self.energy_reward_factor)
 
             #singularity punishment
@@ -378,11 +393,9 @@ class RobotWorldEnv(gym.Env):
             else:
                 self.rewards["truncated_distance"] = 0
 
-            """
             #punishment for getting close to joint limits
             exponential_joint_distance = -self.joint_distance_reward_factor*np.exp(-self.calculate_joint_limit_distance())
             self.rewards["joint_limits"] = np.sum(exponential_joint_distance)
-            """
 
             #reward for staying in goal space
             if(measurements["distance"] < self.goal_distance):
@@ -390,7 +403,7 @@ class RobotWorldEnv(gym.Env):
             else:
                 self.rewards["in_range_reward"] = 0
 
-            #reward for termination
+            #reward for termination    
             if measurements["stayed_in_target"] == True:
                 self.rewards["goal_reward"] = self.goal_reward_factor
             else:
@@ -398,14 +411,14 @@ class RobotWorldEnv(gym.Env):
 
             reward = sum(self.rewards.values())
             return reward
-
+    
     def calculate_joint_limit_distance(self):
         joint_limits = (self.model.jnt_range) #[[low, high]]
         joint_pos = (self.data.qpos)#[pos1,pos2,...]
 
         joint_distance = np.min(np.abs(joint_limits-joint_pos[:,None]), axis=1)
         return joint_distance
-
+    
     def check_floor_collision(self):
         contacts = self.data.contact
 
@@ -414,43 +427,48 @@ class RobotWorldEnv(gym.Env):
                 return True
         else:
             return False
-
+        
     def calculate_floor_distance(self):
-
+        
         #get z coords of ends of links
-        tcp_pos = self.data.site_xpos[self.tcp_id][2]
+        link1_pos = self.data.site_xpos[self.link1_id][2]
+        link2_pos = self.data.site_xpos[self.tcp_id][2]
         #calc dist to floor for each link
         #floor_dist_link1 = (np.abs(floor_level - link1_pos))
         #floor_dist_link2 = (np.abs(floor_level - link2_pos))
         #creates array of distances beteween links and floor
-        distances = np.array([np.abs(self.floor_level - tcp_pos)])
+        distances = np.array([np.abs(self.floor_level - link1_pos), np.abs(self.floor_level - link2_pos)])
         return distances
 
-
+    
     def calculate_target_for_sphere(self):
         geoms = self.model.geom_size
         lenghts = [np.max(geom) for geom in geoms]
         max_range = sum(lenghts)
-        phi = self.np_random.uniform(low=0, high= 2*np.pi)
-        theta = self.np_random.uniform(low=0.07, high= np.pi/2)
+        phi = self.np_random.uniform(low=0, high= self.target_angle)
+        theta= 0
+        if(Path(self.model_path).name == "test_robot.xml"):
+            theta = np.pi/2 
+        elif(Path(self.model_path).name == "test_robot_3DOF.xml"):
+            theta = self.np_random.uniform(low=0.07, high= np.pi/2)
         #HACK: theta set to 90° for planar z = 0, max radius is set to fixed value
-
-        radius = self.np_random.uniform(low=0.2, high= 0.55)
+        
+        radius = self.np_random.uniform(low=0.15, high= 0.55)
         x = radius*np.sin(theta)*np.cos(phi)
         y = radius*np.sin(theta)*np.sin(phi)
         z = radius*np.cos(theta)
         return np.array([x,y,z]).flatten()
-
+    
     def get_rewards(self):
         return self.rewards
-
+    
     def render(self):
         """Full chatty, keine ahnung was hier passiert"""
         #------
         # diesen code block nach unten verschieben, wenn man das target immer in der gleichen stelle haben will
 
         # visalize target with movable body named target
-
+        
         #---------------
 
         # Minimaler Render-Code für gym.Env
@@ -461,16 +479,16 @@ class RobotWorldEnv(gym.Env):
             if self.viewer is None:
                 # Startet den passiven Viewer
                 self.viewer = viewer.launch_passive(self.model, self.data)
-
+            
             self.viewer.sync()
             time.sleep(self.model.opt.timestep)
 
     def set_reset_options(self, options: dict):
         self.options = options
+            
+        
 
-
-
-
+        
 
     def _get_rgb_array(self):
         """ Full Chatty, keine Ahnung was hier geht"""
@@ -478,21 +496,21 @@ class RobotWorldEnv(gym.Env):
         if not hasattr(self, 'renderer'):
         # WICHTIG: width/height bestimmen die Video-Auflösung
             self.renderer = mujoco.Renderer(self.model, height=480, width=640)
-
+    
     # Die aktuelle Physik-Szene in den Renderer laden
-        self.renderer.update_scene(self.data)
+        self.renderer.update_scene(self.data) 
     # Falls du eine bestimmte Kamera hast: update_scene(self.data, camera="kamera_name")
-
+    
     # Das Bild als Numpy-Array zurückgeben
         return self.renderer.render()
-
+    
 
     """fully chatty"""
     def close(self):
     # Renderer löschen, falls er existiert
         if hasattr(self, 'renderer'):
             del self.renderer
-
+    
     # Viewer schließen (hast du wahrscheinlich schon)
         if self.viewer is not None:
             self.viewer.close()

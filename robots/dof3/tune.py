@@ -5,11 +5,11 @@ from stable_baselines3 import PPO,SAC,TD3
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.vec_env import VecNormalize, SubprocVecEnv
 from stable_baselines3.common.evaluation import evaluate_policy
-from utils import custom_evaluate
-from configurations.config_3DOF import Settings as config_dict
+from shared.utils import custom_evaluate
+from robots.dof3.config import Settings as config_dict
 
 
-from envs.DOF3_env import RobotWorldEnv
+from robots.dof3.env import RobotWorldEnv
 
 #Anpassen der learning rate mit zunehmenden Fortschritt
 def linear_schedule(initial_value):
@@ -186,6 +186,8 @@ def objective(trial):
     
 
 if __name__ == "__main__":
+    import argparse
+    argparse.ArgumentParser(description="Tune the 3DOF reward parameters with Optuna.").parse_args()
 
      
     #TODO: Beste Parameterspeichern, vielleicht direkt in die COnfig laden? 

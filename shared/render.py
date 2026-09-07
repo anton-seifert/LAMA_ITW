@@ -1,3 +1,5 @@
+from pathlib import Path
+from shared.models import model_paths
 import gymnasium as gym
 from stable_baselines3 import PPO, TD3, DDPG, SAC 
 import os
@@ -8,20 +10,16 @@ from typing import Optional
 from gymnasium.wrappers import RecordVideo
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.vec_env import VecVideoRecorder, DummyVecEnv, VecNormalize
-from utils import collect_and_plot
+from shared.utils import collect_and_plot
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import numpy as np
 
 
-#Add parent directory to sys.path to resolve cross-directory imports from sibling packages
-current_dir = os.path.dirname(os.path.abspath(__file__))
-parent_dir = os.path.dirname(current_dir)
-sys.path.append(parent_dir)
-from envs.test_env import RobotWorldEnv as DOF2_env
-from envs.DOF3_env import RobotWorldEnv as DOF3_env
-from envs.conti_env import RobotWorldEnv as Conti_env
+from robots.dof2.env import RobotWorldEnv as DOF2_env
+from robots.dof3.env import RobotWorldEnv as DOF3_env
+from robots.conti.env import RobotWorldEnv as Conti_env
 
 
 
@@ -33,9 +31,9 @@ ALGO_MAP = {
 }
 
 ENV_MAP = {
-    "assets/test_robot.xml" : DOF2_env,
-    "assets/test_robot_3DOF.xml" : DOF3_env,
-    "assets/continuums_robot.xml" : Conti_env
+    "test_robot.xml" : DOF2_env,
+    "test_robot_3DOF.xml" : DOF3_env,
+    "continuums_robot.xml" : Conti_env
 }
 
 
@@ -48,7 +46,10 @@ def render(config: Optional[dict] = None,
            ):
 
     # --- 1. Konfiguration laden ---
-    environment = config.get("robot_model_path")
+    config = dict(config)
+    if robot_model_path is not None:
+        config["robot_model_path"] = str(robot_model_path)
+    environment = Path(config["robot_model_path"]).name
     algo = config.get("algo")
     
     # Priority: Funktions-Argument > Config-Datei > Default
@@ -58,8 +59,7 @@ def render(config: Optional[dict] = None,
     if render_mode is None:
         render_mode = config.get("render_mode", "human")
 
-    if trained_model_path is None:
-        trained_model_path = f"models/{algo}_training/best_models/best_model_{timestamp}/best_model.zip"
+    trained_model_path, stats_path = model_paths(config, timestamp, trained_model_path)
 
     target_angle_check = config.get("target_angle_check")
     
@@ -97,7 +97,6 @@ def render(config: Optional[dict] = None,
     )
 
     #normalize_vec_env  
-    stats_path = f"models/{algo}_training/best_models/best_model_{timestamp}/vec_normalize.pkl"
     if os.path.exists(stats_path):
         print(f"Lade Normalisierungs-Stats von {stats_path}...")
         env = VecNormalize.load(stats_path, env)
@@ -186,10 +185,15 @@ def render(config: Optional[dict] = None,
         print(f"Video gespeichert in: {os.path.abspath(video_folder)}")
 
 if __name__ == "__main__":
-    #render_mode human für mujoco viever, "video" for video
-    #hier einstellen aus welcher config geladen werden solll, muss zum roboter passen #configurations.config_test oder configurations.config_3DOF
-    from configurations.config_3DOF import Settings as config_dict
+    import argparse
+    import importlib
     
-    start_config = {'start_pos': [5.42238822421367, -0.8793518530640618, -0.0080234680410118], 'start_vel': [-0.600836999027871, -0.473362838893129, 0.4274060201650125], 'target_pos': [0.9003025286332965, -0.301871811004096, 0.890233479980036]}
-    #render(config= config_dict, timestamp="20260216-005242", render_mode= "human", start_config = start_config)
-    render(config= config_dict, timestamp="20260217-151001", render_mode= "video")
+    parser = argparse.ArgumentParser(description="Render a trained robot policy.")
+    parser.add_argument("robot", choices=("dof2", "dof3", "conti"))
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--model", help="Policy ZIP; vec_normalize.pkl is loaded from the same directory.")
+    source.add_argument("--timestamp", help="Timestamp of a model saved under models/.")
+    parser.add_argument("--mode", choices=("human", "video"), default="human")
+    args = parser.parse_args()
+    config = importlib.import_module(f"robots.{args.robot}.config").Settings
+    render(config=config, trained_model_path=args.model, timestamp=args.timestamp, render_mode=args.mode)
