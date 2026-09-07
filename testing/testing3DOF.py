@@ -58,7 +58,8 @@ def test(start_configs: np.array, general_config: dict, timestamp: Optional[str]
     env = make_vec_env(
     Env_Class, 
     n_envs=1, 
-    env_kwargs={"config": general_config, "render_mode": render_mode} # no render
+    env_kwargs={"config": general_config, "render_mode": render_mode,
+                **({"target_angle": general_config["target_angle_check"]} if Env_Class is DOF3_env else {})} # no render
     )
 
     #normalize_vec_env  

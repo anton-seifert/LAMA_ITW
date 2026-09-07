@@ -112,7 +112,7 @@ def objective(trial):
         RobotWorldEnv,
         n_envs=n_envs,
         vec_env_cls=SubprocVecEnv,
-        env_kwargs={"config": minimal_config}
+        env_kwargs={"config": minimal_config, "target_angle": config_dict["target_angle_train"]}
     )
     train_env = VecNormalize(train_env, norm_obs=True, norm_reward=True)
 
@@ -129,7 +129,7 @@ def objective(trial):
     eval_env = make_vec_env(
         RobotWorldEnv,
         n_envs=4,
-        env_kwargs={"config": minimal_config}
+        env_kwargs={"config": minimal_config, "target_angle": config_dict["target_angle_check"]}
     )
     eval_env = VecNormalize(
         eval_env,

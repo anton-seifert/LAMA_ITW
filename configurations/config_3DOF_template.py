@@ -1,6 +1,6 @@
-from envs.test_env import RobotWorldEnv
 import time
-import numpy as nn
+import numpy as np
+import torch.nn as nn
 """
 file to define als the parameters for a training run
 if value is set to None, the standard value will be choosen
@@ -29,8 +29,8 @@ Settings = {
     "crash_reward":  46,
     "floor_distance_reward" : 26,
     "duration_in_target" : 59, #steps need to pass in goal area for env to terminate
-    "target_angle_train": 1.5*nn.pi,
-    "target_angle_check": 2*nn.pi,
+    "target_angle_train": 1.5*np.pi,
+    "target_angle_check": 2*np.pi,
     
 
     #TRAIN INFO

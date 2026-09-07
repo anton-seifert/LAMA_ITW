@@ -21,7 +21,7 @@ parent_dir = os.path.dirname(current_dir)
 sys.path.append(parent_dir)
 from envs.test_env import RobotWorldEnv as DOF2_env
 from envs.DOF3_env import RobotWorldEnv as DOF3_env
-#from envs.conti_env import RobotWorldEnv as Conti_env
+from envs.conti_env import RobotWorldEnv as Conti_env
 
 
 
@@ -35,7 +35,7 @@ ALGO_MAP = {
 ENV_MAP = {
     "assets/test_robot.xml" : DOF2_env,
     "assets/test_robot_3DOF.xml" : DOF3_env,
-    #"assets/continuums_robot.xml" : Conti_env
+    "assets/continuums_robot.xml" : Conti_env
 }
 
 
@@ -87,10 +87,13 @@ def render(config: Optional[dict] = None,
 
     # --- 3. Environment erstellen ---
     # make vec env with rifght env_render_mode
+    env_kwargs = {"config": config, "render_mode": env_render_mode}
+    if Env_Class is DOF3_env:
+        env_kwargs["target_angle"] = target_angle_check
     env = make_vec_env(
     Env_Class, 
     n_envs=1, 
-    env_kwargs={"config": config, "render_mode": env_render_mode, "target_angle": target_angle_check} # render_mode ist für Video wichtig
+    env_kwargs=env_kwargs # render_mode ist für Video wichtig
     )
 
     #normalize_vec_env  
@@ -119,7 +122,8 @@ def render(config: Optional[dict] = None,
     # --- 4. Modell laden & Loop ---
     #model_path must bei vecnorm
     model = Algo_Class.load(trained_model_path, env = env, device="cpu")
-    env.env_method("set_reset_options", start_config)
+    if start_config is not None:
+        env.env_method("set_reset_options", start_config)
     obs = env.reset()
     done = False
     plot_context = {'fig': None, 'axes': None, 'lines': {}}
@@ -149,8 +153,8 @@ def render(config: Optional[dict] = None,
 
             #info[0] weil env immer ne list an envs wieder gibt
             print()
-            print(f'"start_pos": {info[0]["start_pos"]},')
-            print(f'"start_vel": {info[0]["start_vel"]},')
+            print(f'"start_pos": {info[0].get("start_pos")},')
+            print(f'"start_vel": {info[0].get("start_vel")},')
             print(f'"target_pos": {info[0]["target"]}')
             print()
             print(f"tcp: {info[0]['tcp']}")     
@@ -159,9 +163,9 @@ def render(config: Optional[dict] = None,
             print(f"steps passed: {info[0]['steps_passed']}")
             print(f"truncated because of no distance improvement: {info[0]['truncated_distance']}")
             print(f"total_reward: {reward}")
-            print(f"steps passed in goal space: {info[0]['total_steps_passed_in_goal_range']}")
-            print(f"floor crash: {info[0]['floor_crash']}")
-            print(f"terminated: {info[0]['stayed_in_target']}")
+            print(f"steps passed in goal space: {info[0].get('total_steps_passed_in_goal_range')}")
+            print(f"floor crash: {info[0].get('floor_crash')}")
+            print(f"terminated: {info[0].get('stayed_in_target')}")
 
 
 

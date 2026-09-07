@@ -23,7 +23,7 @@ networkx==3.6.1
 numpy==2.4.0
 packaging==25.0
 pandas==2.3.3
-pillow==12.1.0
+pillow==11.3.0
 protobuf==6.33.2
 PyOpenGL==3.1.10
 pyparsing==3.3.1
@@ -39,3 +39,11 @@ tzdata==2025.3
 Werkzeug==3.1.5
 zipp==3.23.0
 
+
+# Training, evaluation, tuning, and video entry points
+wandb==0.24.0
+optuna==4.7.0
+inputimeout==1.0.4
+moviepy==2.2.1
+rich==14.2.0
+tqdm==4.67.1

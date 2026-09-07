@@ -6,6 +6,8 @@ from render import render
 from testing.testing3DOF import test
 from testing.test_set_3DOF import test_start_config
 
+from train.DOF3_train import train
+
 def main(config: Optional[dict] = None):
 
     """

@@ -2,7 +2,9 @@ from typing import Optional
 
 #import subscripts
 
-from train.render import render
+from render import render
+
+from train.test_train import train
 
 def main(config: Optional[dict] = None):
 
