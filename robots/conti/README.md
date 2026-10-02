@@ -171,6 +171,7 @@ The suite is a simulation benchmark, not a hardware qualification test.
 
 ## XML assets
 
+- `assets/continuum_parametric.xml`: generated five-segment model with distributed bending and compression. Edit `segment_parameters.json` and run `python -m robots.conti.model_generator --parameters robots/conti/segment_parameters.json --output assets/continuum_parametric.xml`. See [the parameter and calibration guide](parametric_model.md) for units, numerical extension limits, and validation. This model is opt-in and uses a 10 µs physics timestep.
 - `assets/continuums_robot.xml`: nominal six-ball-joint, four-tendon robot used by the default config. `nq=24`, `nv=18`, `nu=4`.
 - `assets/continuums_robot_spring.xml`: experimental variant with additional axial slide joints for compression. It is not selected by default.
 - `assets/joint_feder_test.xml`: isolated sliding-joint spring experiment, not a complete training environment.
