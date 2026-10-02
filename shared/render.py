@@ -1,5 +1,5 @@
 from pathlib import Path
-from shared.models import model_paths
+from shared.models import model_paths, output_path
 import gymnasium as gym
 from stable_baselines3 import PPO, TD3, DDPG, SAC 
 import os
@@ -33,7 +33,8 @@ ALGO_MAP = {
 ENV_MAP = {
     "test_robot.xml" : DOF2_env,
     "test_robot_3DOF.xml" : DOF3_env,
-    "continuums_robot.xml" : Conti_env
+    "continuums_robot.xml" : Conti_env,
+    "continuums_robot_spring.xml": Conti_env,
 }
 
 
@@ -60,6 +61,19 @@ def render(config: Optional[dict] = None,
         render_mode = config.get("render_mode", "human")
 
     trained_model_path, stats_path = model_paths(config, timestamp, trained_model_path)
+    if config.get("robot") == "conti":
+        from robots.conti.testing import load_checkpoint_config
+        if trained_model_path.with_name("config.pkl").is_file():
+            config = load_checkpoint_config(trained_model_path)
+            if robot_model_path is not None:
+                config["robot_model_path"] = str(robot_model_path)
+            algo = config["algo"]
+            timestamp = config["timestamp"]
+        if not stats_path.is_file():
+            raise FileNotFoundError(f"Required normalization statistics missing: {stats_path}")
+        Env_Class = Conti_env
+    else:
+        Env_Class = ENV_MAP[environment]
 
     target_angle_check = config.get("target_angle_check")
     
@@ -67,7 +81,6 @@ def render(config: Optional[dict] = None,
     
     print(f"running {trained_model_path}")
     print(f"TIMESTAMP: {timestamp}")
-    Env_Class = ENV_MAP[environment]
     Algo_Class = ALGO_MAP[algo]
 
     
@@ -107,7 +120,7 @@ def render(config: Optional[dict] = None,
 
     # Falls Video gewünscht -> Wrapper drumwickeln
     if use_video_wrapper:
-        video_folder = f"videos/{algo}_{timestamp}"
+        video_folder = str(output_path(config, "videos", timestamp)) if config.get("output_root") else f"videos/{algo}_{timestamp}"
         
         # VecVideoRecorder funktioniert anders als der Gym RecordVideo!
         # Er braucht die Länge in Steps, nicht Episoden.
@@ -172,7 +185,7 @@ def render(config: Optional[dict] = None,
         # --- 5. Dynamisches Warten ---
         if sleep_time > 0:
             time.sleep(sleep_time)
-    save_dir = f"models/render_infos/{timestamp}"
+    save_dir = str(output_path(config, "render_infos", timestamp)) if config.get("output_root") else f"models/render_infos/{timestamp}"
     os.makedirs(save_dir, exist_ok=True)
     save_path = f"{save_dir}/render_plot.png"
 

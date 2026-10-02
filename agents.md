@@ -9,12 +9,22 @@ maintained experimental baselines.
 The stack is Python, Gymnasium, MuJoCo, Stable-Baselines3, and PyTorch.
 PPO is the baseline algorithm. Existing experiments also expose SAC.
 
-At the reviewed state, rigid-arm pipelines are on main and the Conti
-pipeline is on continuum-robot. Check the actual branch and file tree
-before working. Hardware design context is in Continum-Robot-Info.
+All three pipelines are integrated under robots/dof2, robots/dof3, and
+robots/conti. Shared rendering and utilities are in shared/. Check the
+actual branch and working tree before working. Hardware design context
+is in Continum-Robot-Info.
 
-The intended organization is independent 2DOF, 3DOF, and Conti folders.
-Do not claim this layout exists until its migration is complete.
+Start with robots/conti/README.md for the continuum pipeline, current
+observation/action contracts, and behavior follow-ups. Keep fixes to the
+remaining RL/API issues separate from structural cleanup.
+
+Continuum outputs use robots/conti/<category>/<algorithm>/<timestamp>/.
+The continuum runner trains then evaluates test_cases.json (500 fixed cases);
+train.py runs training only. Keep this benchmark out of training and validation.
+Continuum actuators use 4.6 N m maximum torque and a 0.01 m ideal pulley radius
+(gear=-100, pulling only), with 0.001 s implicitfast physics and 0.01 s control.
+New checkpoints include configuration, XML and version/seed manifests; old
+continuum policies need their original physics and observation units.
 
 # Working practices
 

@@ -30,6 +30,8 @@ interisting_models/
 models/
 
 wandb/
+evaluations/
+render_infos/
 
 
 check_amd.py

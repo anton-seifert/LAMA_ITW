@@ -143,6 +143,8 @@ class RobotLayoutTests(unittest.TestCase):
                 config.update(PC="smoke", max_steps=2, timesteps_per_env=16,
                               eval_freq=4, n_check_envs=1, n_eval_episodes=1,
                               timestamp="smoke", device="cpu")
+                if robot == "conti":
+                    config["output_root"] = str(Path(directory) / "conti")
                 key = "model_kwargs" if robot == "dof2" else "model_kwargs_PPO"
                 config[key].update(n_steps=8, batch_size=8, n_epochs=1)
                 with patch.dict(trainer.N_ENV_MAP, {"smoke": 1}), \
@@ -155,9 +157,58 @@ class RobotLayoutTests(unittest.TestCase):
                     self.assertEqual(config_upload, PROJECT_ROOT / "robots" / robot / "config.py")
                     self.assertTrue(config_upload.is_file())
                 model_path = Path(directory) / "models/PPO_training/best_models/best_model_smoke/best_model.zip"
+                if robot == "conti":
+                    model_path = model_paths(config)[0]
                 self.assertTrue(model_path.is_file())
                 self.assertTrue(model_path.with_name("vec_normalize.pkl").is_file())
                 self.render_without_display(robot, config, model_path)
+                if robot == "conti":
+                    from robots.conti.testing import test as evaluate
+                    result = evaluate(config, trained_model_path=model_path)
+                    self.assertEqual(result["cases"], 500)
+                    self.assertTrue((Path(result["report_dir"]) / "episodes.csv").is_file())
+                    self.assertFalse((Path(directory) / "models").exists())
+
+    def test_conti_default_configs_are_independent(self):
+        from robots.conti.config import get_config, Settings
+
+        with patch("robots.conti.config.time.strftime", return_value="fresh-run"):
+            config = get_config()
+        config["model_kwargs_PPO"]["policy_kwargs"]["net_arch"].append(1)
+        self.assertEqual(config["timestamp"], "fresh-run")
+        self.assertEqual(Settings["model_kwargs_PPO"]["policy_kwargs"]["net_arch"], [128, 128])
+        self.assertEqual(get_config()["model_kwargs_PPO"]["policy_kwargs"]["net_arch"], [128, 128])
+
+    def test_conti_training_failure_closes_resources(self):
+        from robots.conti import train as trainer
+        from unittest.mock import Mock
+
+        config = robot_config("conti")
+        config.update(PC="smoke", n_check_envs=1, timestamp="cleanup")
+        created_envs = []
+        make_envs = trainer._make_envs
+
+        def record_env(*args, **kwargs):
+            env = make_envs(*args, **kwargs)
+            env.close = Mock(wraps=env.close)
+            created_envs.append(env)
+            return env
+
+        with tempfile.TemporaryDirectory() as directory, working_directory(directory), \
+             patch.dict(trainer.N_ENV_MAP, {"smoke": 1}), \
+             patch.object(trainer, "SubprocVecEnv", DummyVecEnv), \
+             patch.object(trainer, "_make_envs", side_effect=record_env), \
+             patch.object(trainer.wandb, "init") as tracking, \
+             patch.object(trainer.wandb, "save"), \
+             patch.object(trainer, "WandbCallback", NoTrackingCallback), \
+             patch.object(PPO, "learn", side_effect=RuntimeError("training interrupted")):
+            config["output_root"] = str(Path(directory) / "conti")
+            with self.assertRaisesRegex(RuntimeError, "training interrupted"):
+                trainer.train(config)
+            self.assertEqual(len(created_envs), 2)
+            for env in created_envs:
+                env.close.assert_called_once()
+            tracking.return_value.finish.assert_called_once()
 
     def test_saved_3dof_evaluation(self):
         from robots.dof3.testing import test as evaluate
@@ -174,7 +225,7 @@ class RobotLayoutTests(unittest.TestCase):
     def test_module_entry_points(self):
         modules = [f"robots.{robot}.{entry}" for robot in ("dof2", "dof3", "conti")
                    for entry in ("run", "train")]
-        modules += ["robots.dof3.testing", "robots.dof3.tune", "shared.render"]
+        modules += ["robots.dof3.testing", "robots.dof3.tune", "robots.conti.testing", "robots.conti.test_set", "shared.render"]
         for module in modules:
             with self.subTest(module=module):
                 result = subprocess.run([sys.executable, "-m", module, "--help"],
