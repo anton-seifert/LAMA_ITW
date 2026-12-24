@@ -153,9 +153,13 @@ class RobotLayoutTests(unittest.TestCase):
                      patch.object(trainer.wandb, "save") as upload, \
                      patch.object(trainer, "WandbCallback", NoTrackingCallback):
                     trainer.train(config)
-                    config_upload = Path(upload.call_args_list[0].args[0])
-                    self.assertEqual(config_upload, PROJECT_ROOT / "robots" / robot / "config.py")
-                    self.assertTrue(config_upload.is_file())
+                    if robot == "conti":
+                        upload.assert_not_called()  # Never publish local Python source.
+                        self.assertTrue(model_paths(config)[0].with_name("parameters.json").is_file())
+                    else:
+                        config_upload = Path(upload.call_args_list[0].args[0])
+                        self.assertEqual(config_upload, PROJECT_ROOT / "robots" / robot / "config.py")
+                        self.assertTrue(config_upload.is_file())
                 model_path = Path(directory) / "models/PPO_training/best_models/best_model_smoke/best_model.zip"
                 if robot == "conti":
                     model_path = model_paths(config)[0]

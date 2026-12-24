@@ -4,7 +4,6 @@ The XML defines physics and sensor ordering. This module owns episode setup,
 policy observations, task progress, reward components, and optional rendering.
 """
 
-import time
 from copy import deepcopy
 
 import gymnasium as gym
@@ -288,9 +287,6 @@ class RobotWorldEnv(gym.Env):
             "stayed_in_target": stayed_in_target,
             "total_steps_passed_in_goal_range": self.steps_passed_in_goal_range_total,
         })
-        if self.render_mode in ("human", "rgb_array"):
-            self.render()
-
         reward = self.calculate_reward(self.info)
         # Vector environments reset immediately on done, before callers can query get_rewards().
         self.info["rewards"] = self.rewards.copy()
@@ -385,7 +381,6 @@ class RobotWorldEnv(gym.Env):
             if self.viewer is None:
                 self.viewer = viewer.launch_passive(self.model, self.data)
             self.viewer.sync()
-            time.sleep(self.control_timestep)
 
     def _get_rgb_array(self):
         if not hasattr(self, "renderer"):

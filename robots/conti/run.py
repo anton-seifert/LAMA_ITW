@@ -18,24 +18,26 @@ from robots.conti.testing import test
 from robots.conti.test_set import load_cases
 
 
-def main(config=None, *, evaluate=True):
+def main(config=None, *, evaluate=True, cases_path=None):
     """Run the continuum pipeline with supplied settings or fresh defaults."""
     config = get_config() if config is None else config
     if evaluate:
-        suite = load_cases(config=config)
+        suite = load_cases(cases_path, config=config)
         if not 1 <= config.get("test_cases", 500) <= len(suite["cases"]):
             raise ValueError("test_cases must be between 1 and the size of the fixed suite.")
-    model_path = train(config=config)
-    if evaluate:
-        return test(config, trained_model_path=model_path, limit=config.get("test_cases", 500))
-    return model_path
+        def final_evaluation(model_path):
+            return test(config, trained_model_path=model_path, cases_path=cases_path,
+                        limit=config.get("test_cases", 500))
+        return train(config=config, final_evaluation=final_evaluation)
+    return train(config=config)
 
 
 def cli():
     parser = argparse.ArgumentParser(description="Train continuum, then evaluate on 500 fixed cases.")
     parser.add_argument("--skip-test", action="store_true", help="Train without running the held-out evaluation.")
+    parser.add_argument("--cases", type=Path, help="Separate matching benchmark for another robot model.")
     args = parser.parse_args()
-    main(evaluate=not args.skip_test)
+    main(evaluate=not args.skip_test, cases_path=args.cases)
 
 
 if __name__ == "__main__":

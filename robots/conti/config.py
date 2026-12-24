@@ -19,7 +19,7 @@ Settings = {
     "device": "cpu",
     "env": "RobotWorldEnv",  # Retained for existing configuration consumers.
     "algo": "PPO",  # PPO or SAC.
-    "output_root": "robots/conti",  # Relative to the repository, never to cwd.
+    "output_root": "logs/conti",  # Relative to the repository, never to cwd.
     "robot": "conti",
     "max_motor_torque_nm": 4.6,
     "max_control_torque_nm": 0.1,  # Provisional nominal simulation range, not a hardware rating.

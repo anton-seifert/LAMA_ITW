@@ -175,7 +175,7 @@ class ContiPipelineTests(unittest.TestCase):
 
     def test_paths_missing_statistics_and_interval(self):
         config = get_config()
-        self.assertEqual(model_paths(config, timestamp="abc")[0], PROJECT_ROOT / "robots/conti/models/PPO/abc/best_model.zip")
+        self.assertEqual(model_paths(config, timestamp="abc")[0], PROJECT_ROOT / "logs/conti/abc/checkpoint/best_model.zip")
         with tempfile.TemporaryDirectory() as directory:
             model = Path(directory) / "best_model.zip"
             model.touch()
@@ -209,8 +209,10 @@ class ContiPipelineTests(unittest.TestCase):
             for name in ("best_model.zip", "vec_normalize.pkl", "config.pkl", "config.json", "robot.xml", "manifest.json"):
                 self.assertTrue(path.with_name(name).is_file())
             saved = load_checkpoint_config(path)
-            self.assertEqual(path.with_name("robot.xml").read_bytes(),
-                             (PROJECT_ROOT / config["robot_model_path"]).read_bytes())
+            xml = mujoco.MjModel.from_xml_path(str(path.with_name("robot.xml")))
+            np.testing.assert_allclose(xml.actuator_ctrlrange[:, 1], config["max_control_torque_nm"])
+            source = mujoco.MjModel.from_xml_path(str(PROJECT_ROOT / config["robot_model_path"]))
+            np.testing.assert_array_equal(xml.jnt_range, source.jnt_range)
             env = DummyVecEnv([lambda: RobotWorldEnv(saved)])
             try:
                 env = VecNormalize.load(str(path.with_name("vec_normalize.pkl")), env)

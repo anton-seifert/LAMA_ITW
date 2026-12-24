@@ -1,11 +1,8 @@
 from pathlib import Path
 from shared.models import model_paths, output_path
-import gymnasium as gym
 from stable_baselines3 import PPO, TD3, DDPG, SAC 
 import os
-import sys
 import time
-import numpy as np
 from typing import Optional
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.vec_env import VecVideoRecorder, VecNormalize
@@ -16,7 +13,6 @@ matplotlib.use('Agg')
 
 from robots.dof2.env import RobotWorldEnv as DOF2_env
 from robots.dof3.env import RobotWorldEnv as DOF3_env
-from robots.conti.env import RobotWorldEnv as Conti_env
 
 
 
@@ -30,8 +26,6 @@ ALGO_MAP = {
 ENV_MAP = {
     "test_robot.xml" : DOF2_env,
     "test_robot_3DOF.xml" : DOF3_env,
-    "continuums_robot.xml" : Conti_env,
-    "continuums_robot_spring.xml": Conti_env,
 }
 
 
@@ -40,14 +34,14 @@ def render(config: Optional[dict] = None,
            trained_model_path: Optional[str] = None, 
            render_mode: Optional[str] = None,  # 'human' oder 'video'
            timestamp: Optional[str] = None,
-           start_config: Optional[np.array] = None,
+           start_config=None,
+           speed: float = 1.0,
            ):
 
     # --- 1. Konfiguration laden ---
     config = dict(config)
     if robot_model_path is not None:
         config["robot_model_path"] = str(robot_model_path)
-    environment = Path(config["robot_model_path"]).name
     algo = config.get("algo")
     
     # Priority: Funktions-Argument > Config-Datei > Default
@@ -59,18 +53,12 @@ def render(config: Optional[dict] = None,
 
     trained_model_path, stats_path = model_paths(config, timestamp, trained_model_path)
     if config.get("robot") == "conti":
-        from robots.conti.testing import load_checkpoint_config
-        config = load_checkpoint_config(trained_model_path)
+        from robots.conti.replay import replay
         if robot_model_path is not None:
             raise ValueError("Continuum replay requires the checkpoint's robot.xml.")
-        algo = config["algo"]
-        timestamp = config["timestamp"]
-        if not stats_path.is_file():
-            raise FileNotFoundError(f"Required normalization statistics missing: {stats_path}")
-        Env_Class = Conti_env
-    else:
-        Env_Class = ENV_MAP[environment]
+        return replay(trained_model_path, case=start_config, mode=render_mode, speed=speed)
 
+    Env_Class = ENV_MAP[Path(config["robot_model_path"]).name]
     target_angle_check = config.get("target_angle_check")
     
     
@@ -205,6 +193,13 @@ if __name__ == "__main__":
     source.add_argument("--model", help="Policy ZIP; vec_normalize.pkl is loaded from the same directory.")
     source.add_argument("--timestamp", help="Timestamp of a model saved under models/.")
     parser.add_argument("--mode", choices=("human", "video"), default="human")
+    parser.add_argument("--speed", type=float, default=1., help="Conti playback factor, e.g. 0.25.")
     args = parser.parse_args()
-    config = importlib.import_module(f"robots.{args.robot}.config").Settings
-    render(config=config, trained_model_path=args.model, timestamp=args.timestamp, render_mode=args.mode)
+    if args.robot != "conti" and args.speed != 1.:
+        parser.error("--speed is available for Conti only.")
+    if args.robot == "conti":
+        from robots.conti.config import get_config
+        config = get_config()
+    else:
+        config = importlib.import_module(f"robots.{args.robot}.config").Settings
+    render(config=config, trained_model_path=args.model, timestamp=args.timestamp, render_mode=args.mode, speed=args.speed)
