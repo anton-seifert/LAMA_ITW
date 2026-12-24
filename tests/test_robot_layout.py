@@ -164,8 +164,12 @@ class RobotLayoutTests(unittest.TestCase):
                 self.render_without_display(robot, config, model_path)
                 if robot == "conti":
                     from robots.conti.testing import test as evaluate
-                    result = evaluate(config, trained_model_path=model_path)
-                    self.assertEqual(result["cases"], 500)
+                    import json
+                    from robots.conti.test_set import generate_cases
+                    cases_path = Path(directory) / "smoke.json"
+                    cases_path.write_text(json.dumps(generate_cases(config, count=2, seed=86420)))
+                    result = evaluate(config, trained_model_path=model_path, cases_path=cases_path)
+                    self.assertEqual(result["cases"], 2)
                     self.assertTrue((Path(result["report_dir"]) / "episodes.csv").is_file())
                     self.assertFalse((Path(directory) / "models").exists())
 

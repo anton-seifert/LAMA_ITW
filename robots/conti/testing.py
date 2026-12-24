@@ -22,7 +22,13 @@ def load_checkpoint_config(model_path):
     """Load this project's trusted checkpoint settings and adjacent XML snapshot."""
     with Path(model_path).with_name("config.pkl").open("rb") as stream:
         config = cloudpickle.load(stream)
-    config["robot_model_path"] = str(Path(model_path).with_name("robot.xml"))
+    snapshot = Path(model_path).with_name("robot.xml")
+    if "snapshot_sha256" in config:
+        if hashlib.sha256(snapshot.read_bytes()).hexdigest() != config["snapshot_sha256"]:
+            raise ValueError(f"Checkpoint XML checksum mismatch: {snapshot}")
+    else:
+        config["legacy_checkpoint"] = True
+    config["robot_model_path"] = str(snapshot)
     return config
 
 
@@ -70,7 +76,8 @@ def test(general_config=None, timestamp=None, trained_model_path=None,
                 action, _ = model.predict(obs, deterministic=True)
                 obs, reward, done, infos = env.step(action)
                 info = infos[0]
-                if not np.isfinite(reward).all() or not all(np.isfinite(v).all() for v in obs.values()):
+                step_obs = info["terminal_observation"] if done[0] else obs
+                if not np.isfinite(reward).all() or not all(np.isfinite(v).all() for v in step_obs.values()):
                     raise FloatingPointError(f"Non-finite rollout in case {case['case_id']}")
                 distance = float(info["distance"])
                 total_reward += float(reward[0])

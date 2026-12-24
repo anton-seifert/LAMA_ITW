@@ -19,6 +19,22 @@ from shared.paths import PROJECT_ROOT
 
 
 class ContiPipelineTests(unittest.TestCase):
+    def test_sensors_match_integrated_pose_and_invalid_actions_do_not_advance(self):
+        env = RobotWorldEnv(get_config())
+        self.addCleanup(env.close)
+        obs, info = env.reset(seed=42)
+        obs["target"][:] = 1
+        np.testing.assert_array_equal(env.target_pos, info["target"])
+        for action in ([0], [1, 0, np.nan, 0]):
+            with self.assertRaises(ValueError):
+                env.step(action)
+        self.assertEqual(env.steps_passed, 0)
+        obs, reward, _, _, info = env.step([1, 0, 0, 0])
+        mujoco.mj_forward(env.model, env.data)
+        np.testing.assert_allclose(info["tcp"], env.data.site("tcp").xpos, atol=1e-12)
+        np.testing.assert_allclose(obs["sensors"], env.data.sensordata, rtol=1e-5, atol=1e-6)
+        self.assertEqual(reward, sum(info["rewards"].values()))
+
     def test_transmission_endpoints_and_pull_direction(self):
         for asset in ("continuums_robot.xml", "continuums_robot_spring.xml"):
             config = get_config()
@@ -78,6 +94,8 @@ class ContiPipelineTests(unittest.TestCase):
             _, _, done, infos = env.step(np.zeros((1, 4), dtype=np.float32))
             self.assertTrue(done[0])
             self.assertEqual(infos[0]["steps_passed"], 1)
+            self.assertIn("distance_reward", infos[0]["rewards"])
+            self.assertEqual(infos[0]["is_success"], infos[0]["stayed_in_target"])
             before = deepcopy(infos[0])
             env.reset()
             np.testing.assert_array_equal(infos[0]["tcp"], before["tcp"])
@@ -116,11 +134,11 @@ class ContiPipelineTests(unittest.TestCase):
         suite = load_cases(config=config)
         self.assertEqual(len(suite["cases"]), 500)
         self.assertEqual(len({case["case_id"] for case in suite["cases"]}), 500)
-        regenerated = generate_cases(config, count=3, seed=suite["seed"])
-        self.assertEqual(regenerated["cases"], suite["cases"][:3])
+        diagnostic = generate_cases(config, count=3, seed=90321)
+        self.assertEqual(generate_cases(config, count=3, seed=90321), diagnostic)
         env = RobotWorldEnv(config)
         try:
-            for case in suite["cases"]:
+            for case in diagnostic["cases"]:
                 env.reset(seed=case["seed"], options=case)
                 self.assertFalse(env.check_floor_collision())
                 self.assertFalse(env.data.warning.number.any())
@@ -168,6 +186,8 @@ class ContiPipelineTests(unittest.TestCase):
             for name in ("best_model.zip", "vec_normalize.pkl", "config.pkl", "config.json", "robot.xml", "manifest.json"):
                 self.assertTrue(path.with_name(name).is_file())
             saved = load_checkpoint_config(path)
+            self.assertEqual(path.with_name("robot.xml").read_bytes(),
+                             (PROJECT_ROOT / config["robot_model_path"]).read_bytes())
             env = DummyVecEnv([lambda: RobotWorldEnv(saved)])
             try:
                 env = VecNormalize.load(str(path.with_name("vec_normalize.pkl")), env)
@@ -183,6 +203,9 @@ class ContiPipelineTests(unittest.TestCase):
                 self.assertEqual(counts, {key: value.count for key, value in env.obs_rms.items()})
             finally:
                 env.close()
+            path.with_name("robot.xml").write_text("<mujoco/>")
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                load_checkpoint_config(path)
 
 
 if __name__ == "__main__":

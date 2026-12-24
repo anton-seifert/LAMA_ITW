@@ -12,7 +12,6 @@ from pathlib import Path
 import subprocess
 import sys
 import cloudpickle
-import mujoco
 
 from stable_baselines3 import PPO, SAC
 from stable_baselines3.common.callbacks import EvalCallback, StopTrainingOnNoModelImprovement
@@ -27,6 +26,7 @@ from robots.conti.env import RobotWorldEnv
 from shared.utils import AutoSaveVecNormalize
 from shared.models import model_paths, output_path
 from robots.conti.test_set import physics_signature
+from shared.paths import project_path
 
 
 ALGO_MAP = {"PPO": PPO, "SAC": SAC}
@@ -110,7 +110,9 @@ def train(config=None):
             # Save the actual model and settings, including caller overrides.
             snapshot = checkpoint_dir / "robot.xml"
             config["source_xml_sha256"] = physics_signature(config)["xml_sha256"]
-            mujoco.mj_saveLastXML(str(snapshot), control_env.model)
+            # Re-serializing via mj_saveLastXML rounds joint ranges and changes trajectories.
+            snapshot.write_bytes(project_path(config["robot_model_path"]).read_bytes())
+            config["snapshot_sha256"] = config["source_xml_sha256"]
             config["robot_model_path"] = str(snapshot)
             with (checkpoint_dir / "config.pkl").open("wb") as stream:
                 cloudpickle.dump(config, stream)
@@ -142,8 +144,8 @@ def train(config=None):
             tensorboard_log=str(output_path(config, "tensorboard")),
             verbose=0,
         )
-        # EvalCallback also synchronizes statistics before each evaluation.
-        eval_env.obs_rms = train_env.obs_rms
+        # SB3 sets the vector seed during model construction. Restore the independent env seed.
+        train_env.seed(config.get("seed", 42))
         model.learn(total_timesteps=total_timesteps, callback=[evaluation, tracking], progress_bar=True)
 
         # Even budgets shorter than eval_freq produce a usable checkpoint pair.

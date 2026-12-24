@@ -55,6 +55,8 @@ class RobotWorldEnv(gym.Env):
         if not np.isfinite(ratio) or ratio < 1 or not np.isclose(ratio, round(ratio)):
             raise ValueError("control_timestep_s must be a positive integer multiple of the physics timestep.")
         self.frame_skip = round(ratio)
+        # Older policies were trained on sensors from the start of the final substep.
+        self.legacy_checkpoint = config.get("legacy_checkpoint", False)
         self.data = mujoco.MjData(self.model)
         self.floor_id = self.model.geom("floor").id
         self.tcp_id = self.model.site("tcp").id
@@ -102,7 +104,7 @@ class RobotWorldEnv(gym.Env):
         return {
             "agent": agent,
             "sensors": self.data.sensordata.astype(np.float32),
-            "target": self.target_pos,
+            "target": self.target_pos.copy(),
         }
 
     def _get_info(self):
@@ -193,14 +195,17 @@ class RobotWorldEnv(gym.Env):
                 self.data.mocap_pos[mocap_id] = self.target_pos
 
     def step(self, action):
-        self.steps_passed += 1
         action = np.asarray(action, dtype=np.float32)
         if action.shape != self.action_space.shape or not np.isfinite(action).all():
             raise ValueError("Action must contain one finite value per motor.")
+        self.steps_passed += 1
         action = np.clip(action, -1, 1)
         self.data.ctrl[:] = np.clip(action * self.model.actuator_ctrlrange[:, 1],
                                    self.model.actuator_ctrlrange[:, 0], self.model.actuator_ctrlrange[:, 1])
         mujoco.mj_step(self.model, self.data, nstep=self.frame_skip)
+        if not self.legacy_checkpoint:
+            # mj_step integrates qpos/qvel last. Refresh sites, contacts and IMU at that same time.
+            mujoco.mj_forward(self.model, self.data)
 
         tcp_pos = self.data.site_xpos[self.tcp_id]
         distance = np.linalg.norm(tcp_pos - self.target_pos)
@@ -228,6 +233,9 @@ class RobotWorldEnv(gym.Env):
             self.render()
 
         reward = self.calculate_reward(self.info)
+        # Vector environments reset immediately on done, before callers can query get_rewards().
+        self.info["rewards"] = self.rewards.copy()
+        self.info["is_success"] = bool(stayed_in_target)
         terminated = floor_crash or stayed_in_target
         truncated = self.steps_passed >= self.max_steps or truncated_distance
         return self._get_obs(), reward, terminated, truncated, self._get_info()

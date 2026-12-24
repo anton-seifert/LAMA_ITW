@@ -7,14 +7,11 @@ import sys
 import time
 import numpy as np
 from typing import Optional
-from gymnasium.wrappers import RecordVideo
 from stable_baselines3.common.env_util import make_vec_env
-from stable_baselines3.common.vec_env import VecVideoRecorder, DummyVecEnv, VecNormalize
+from stable_baselines3.common.vec_env import VecVideoRecorder, VecNormalize
 from shared.utils import collect_and_plot
 import matplotlib
 matplotlib.use('Agg')
-import matplotlib.pyplot as plt
-import numpy as np
 
 
 from robots.dof2.env import RobotWorldEnv as DOF2_env
@@ -63,12 +60,11 @@ def render(config: Optional[dict] = None,
     trained_model_path, stats_path = model_paths(config, timestamp, trained_model_path)
     if config.get("robot") == "conti":
         from robots.conti.testing import load_checkpoint_config
-        if trained_model_path.with_name("config.pkl").is_file():
-            config = load_checkpoint_config(trained_model_path)
-            if robot_model_path is not None:
-                config["robot_model_path"] = str(robot_model_path)
-            algo = config["algo"]
-            timestamp = config["timestamp"]
+        config = load_checkpoint_config(trained_model_path)
+        if robot_model_path is not None:
+            raise ValueError("Continuum replay requires the checkpoint's robot.xml.")
+        algo = config["algo"]
+        timestamp = config["timestamp"]
         if not stats_path.is_file():
             raise FileNotFoundError(f"Required normalization statistics missing: {stats_path}")
         Env_Class = Conti_env
@@ -136,6 +132,8 @@ def render(config: Optional[dict] = None,
     model = Algo_Class.load(trained_model_path, env = env, device="cpu")
     if start_config is not None:
         env.env_method("set_reset_options", start_config)
+        if isinstance(start_config, dict) and "seed" in start_config:
+            env.seed(start_config["seed"])
     obs = env.reset()
     done = False
     plot_context = {'fig': None, 'axes': None, 'lines': {}}
@@ -146,7 +144,7 @@ def render(config: Optional[dict] = None,
         obs, reward, done, info = env.step(action)
 
  
-        data_dict_rewards = env.env_method("get_rewards")[0]
+        data_dict_rewards = info[0]["rewards"] if "rewards" in info[0] else env.env_method("get_rewards")[0]
         data_distance = info[0]['distance']
         #qpos_only = obs['agent'][:3]
         #print(qpos_only)
