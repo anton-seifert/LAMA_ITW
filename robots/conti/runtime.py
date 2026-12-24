@@ -112,14 +112,20 @@ def open_policy(model_path, config, render_mode=None):
         env.close()
 
 
-def episode(model, env, case=None):
+def episode(model, env, case=None, *, include_reset=False):
     """Yield each complete control step, including the terminal pose before reset.
 
     Step the single monitored environment directly to avoid SB3's automatic
     second reset on done. normalize_obs uses the same frozen checkpoint stats.
     """
     raw = env.venv.envs[0]
-    obs, _ = raw.reset(seed=case["seed"] if case is not None else None, options=case)
+    obs, initial = raw.reset(seed=case["seed"] if case is not None else None, options=case)
+    if include_reset:
+        yield 0.0, {
+            "steps_passed": 0, "distance": initial["best_distance"],
+            "motor_torque_nm": initial["start_torque"],
+            "delta_torque_nm": np.zeros_like(initial["start_torque"]),
+        }
     while True:
         normalized = env.normalize_obs(obs)
         if not all(np.isfinite(v).all() for v in normalized.values()):

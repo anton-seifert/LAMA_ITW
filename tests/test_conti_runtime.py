@@ -1,11 +1,13 @@
 """Eval/replay parity, case selection and reset accounting, independent of the holdout."""
 
 from contextlib import ExitStack
+import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+import mujoco
 import numpy as np
 
 from robots.conti.config_baseline import get_config
@@ -19,6 +21,46 @@ CASE = {"case_id": 42, "seed": 719, "start_torque": [.04, 0, .02, 0],
 
 
 class ContiRuntimeTests(unittest.TestCase):
+    def test_timeline_contains_reset_and_final_pose_from_one_rollout(self):
+        from robots.conti.timeline import Timeline
+
+        env = make_envs(dict(get_config(), max_steps=3))
+        self.addCleanup(env.close)
+        robot = env.venv.envs[0].unwrapped
+        robot.render = Mock(return_value=np.full((12, 16, 3), 70, dtype=np.uint8))
+        policy = Mock()
+        policy.predict.side_effect = [(np.full(4, value), None) for value in (0., .5, -.5)]
+        timeline = Timeline(robot, CASE, .25)
+        rows = []
+        for _, info in episode(policy, env, CASE, include_reset=True):
+            rows.append(info)
+            timeline.capture(robot)
+        self.assertEqual(policy.predict.call_count, 3)
+        self.assertEqual(robot.render.call_count, 4)
+        self.assertEqual([r["steps_passed"] for r in rows], list(range(4)))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            timeline.save(path, np.arange(4) * robot.control_timestep,
+                          [r["motor_torque_nm"] for r in rows], [r["delta_torque_nm"] for r in rows],
+                          [r["distance"] for r in rows])
+            html = (path / "timeline.html").read_text()
+            trace = json.loads(html.split('type="application/json">')[1].split('</script>')[0])
+            self.assertEqual(len(trace["frames"]), 4)
+            self.assertEqual(trace["caseId"], 42)
+            self.assertEqual(trace["speed"], .25)
+            np.testing.assert_array_equal(trace["torque_nm"][0], CASE["start_torque"])
+            np.testing.assert_array_equal(trace["delta_nm"][0], np.zeros(4))
+            np.testing.assert_allclose(np.diff(trace["torque_nm"], axis=0), trace["delta_nm"][1:])
+            data = mujoco.MjData(robot.model)
+            with np.load(path / "trajectory.npz") as saved:
+                # Restore out of order. Seeking never invokes reset() or predict().
+                for step in (3, 0, 2, 1):
+                    mujoco.mj_setState(robot.model, data, saved["state"][step], int(saved["state_spec"]))
+                    mujoco.mj_forward(robot.model, data)
+                    np.testing.assert_array_equal(data.ctrl, trace["torque_nm"][step])
+                    error = np.linalg.norm(data.site("tcp").xpos - CASE["target_pos"])
+                    self.assertAlmostEqual(error, trace["distance_m"][step])
+
     def test_same_states_inputs_and_terminal_frame(self):
         config = dict(get_config(), max_steps=4)
         with ExitStack() as stack:

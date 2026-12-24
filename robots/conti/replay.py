@@ -33,8 +33,8 @@ def plot_trace(path, times, torque, delta, distance, radius):
 
 def replay(model_path, case=None, mode="human", speed=1.0):
     """Render the actual simulated state, including the terminal step exactly once."""
-    if mode not in ("human", "video") or not np.isfinite(speed) or speed <= 0:
-        raise ValueError("Use human or video mode and a positive, finite playback speed.")
+    if mode not in ("human", "video", "timeline") or not np.isfinite(speed) or speed <= 0:
+        raise ValueError("Use human, video or timeline mode and a positive, finite playback speed.")
     config = load_checkpoint_config(model_path)
     times, torque, delta, distance = [], [], [], []
     with ExitStack() as stack:
@@ -42,20 +42,26 @@ def replay(model_path, case=None, mode="human", speed=1.0):
         robot = env.venv.envs[0].unwrapped
         dt = robot.control_timestep
         report = result_directory(model_path, "replay")
-        if mode == "video":
+        if mode == "timeline":
+            from robots.conti.timeline import Timeline
+            timeline = Timeline(robot, case, speed)
+            robot.render_mode = "rgb_array"
+        elif mode == "video":
             import imageio.v2 as imageio
             writer = stack.enter_context(imageio.get_writer(str(report / "replay.mp4"), fps=speed / dt))
             robot.render_mode = "rgb_array"
         else:
             robot.render_mode = "human"
         start = None
-        for reward, info in episode(model, env, case):
+        for _, info in episode(model, env, case, include_reset=mode == "timeline"):
             step = info["steps_passed"]
             times.append(step * dt)
             torque.append(info["motor_torque_nm"])
             delta.append(info["delta_torque_nm"])
             distance.append(info["distance"])
-            if mode == "video":
+            if mode == "timeline":
+                timeline.capture(robot)
+            elif mode == "video":
                 writer.append_data(robot.render())
             else:
                 robot.render()
@@ -65,6 +71,8 @@ def replay(model_path, case=None, mode="human", speed=1.0):
                     start = time.monotonic()
                 # Wall-clock pacing never changes physics or action timing.
                 time.sleep(max(0, start + step * dt / speed - time.monotonic()))
+        if mode == "timeline":
+            timeline.save(report, times, torque, delta, distance)
     plot_trace(report / "render_plot.png", times, torque, delta, distance, config["goal_distance"])
-    print(f"Replay: {len(times)} steps, final error {distance[-1]*1000:.1f} mm, output {report}")
+    print(f"Replay: {step} steps, final error {distance[-1]*1000:.1f} mm, output {report}")
     return report

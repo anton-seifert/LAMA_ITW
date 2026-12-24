@@ -192,11 +192,11 @@ if __name__ == "__main__":
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--model", help="Policy ZIP; vec_normalize.pkl is loaded from the same directory.")
     source.add_argument("--timestamp", help="Run timestamp under logs/conti/ or the rigid-arm models folder.")
-    parser.add_argument("--mode", choices=("human", "video"), default="human")
+    parser.add_argument("--mode", choices=("human", "video", "timeline"), default="human")
     parser.add_argument("--speed", type=float, default=1., help="Conti playback factor, e.g. 0.25.")
     args = parser.parse_args()
-    if args.robot != "conti" and args.speed != 1.:
-        parser.error("--speed is available for Conti only.")
+    if args.robot != "conti" and (args.speed != 1. or args.mode == "timeline"):
+        parser.error("--speed and --mode timeline are available for Conti only.")
     if args.robot == "conti":
         from robots.conti.settings import get_config
         config = {"robot": "conti"} if args.model else get_config()

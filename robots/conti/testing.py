@@ -161,10 +161,12 @@ def cli():
     selection.add_argument("--limit", type=int, help="Evaluate only the first N cases.")
     selection.add_argument("--case-id", type=int, help="Evaluate exactly one case ID and save its report.")
     selection.add_argument("--replay-case", type=int, help="Render exactly one saved case instead.")
+    parser.add_argument("--mode", choices=("human", "video", "timeline"), default="human",
+                        help="Replay in the viewer or save an MP4 or interactive HTML timeline.")
     parser.add_argument("--speed", type=float, default=1., help="Replay speed, e.g. 0.25 for quarter speed.")
     args = parser.parse_args()
-    if args.speed != 1. and args.replay_case is None:
-        parser.error("--speed requires --replay-case")
+    if (args.speed != 1. or args.mode != "human") and args.replay_case is None:
+        parser.error("--speed and --mode require --replay-case")
     config = {} if args.model is not None else get_config()
     config["algo"] = args.algo
     try:
@@ -173,7 +175,7 @@ def cli():
             model_path, _ = model_paths(config, args.timestamp, args.model)
             saved = load_checkpoint_config(model_path)
             case = select_cases(load_cases(args.cases, saved), args.replay_case)[0]
-            replay(model_path, case=case, speed=args.speed)
+            replay(model_path, case=case, mode=args.mode, speed=args.speed)
         else:
             test(config, args.timestamp, args.model, args.cases, args.limit, args.case_id)
     except (ValueError, FileNotFoundError, ResetError) as error:
