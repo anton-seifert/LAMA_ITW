@@ -12,6 +12,12 @@ from robots.conti.test_set import settled_pose
 
 
 class StaticResetTests(unittest.TestCase):
+    def test_idle_pose_can_settle_when_timeout_equals_window(self):
+        env = RobotWorldEnv(dict(get_config(), settling_timeout_s=0.1, settling_window_s=0.1))
+        self.addCleanup(env.close)
+        _, info = env.reset(options={"start_torque": [0] * 4, "target_pos": [0, 0, .6]})
+        self.assertAlmostEqual(info["settling_time_s"], 0.1)
+
     def test_constant_load_stays_within_one_mm(self):
         for xml in ("continuums_robot.xml", "continuums_robot_spring.xml"):
             env = RobotWorldEnv(dict(get_config(), robot_model_path="assets/" + xml))

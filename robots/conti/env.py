@@ -16,6 +16,19 @@ from robots.conti.observations import ObservationLayout
 from shared.paths import project_path
 
 
+TRAIN_RADIUS_M = (0.2, 0.55)
+TRAIN_POLAR_RAD = (0.07, np.pi / 2)
+TRAIN_MIN_DISTANCE_M = 0.5
+
+
+def target_in_training_sector(target):
+    """Geometric coverage only. Start separation is a separate sampling condition."""
+    radius = np.linalg.norm(target)
+    theta = np.arctan2(np.linalg.norm(target[:2]), target[2])
+    return bool(TRAIN_RADIUS_M[0] <= radius <= TRAIN_RADIUS_M[1]
+                and TRAIN_POLAR_RAD[0] <= theta <= TRAIN_POLAR_RAD[1])
+
+
 class ResetError(RuntimeError):
     """A fixed start failed, or all bounded random reset attempts failed."""
 
@@ -196,7 +209,8 @@ class RobotWorldEnv(gym.Env):
         deadline = int(np.floor(self.settle_timeout / dt + 1e-9))
         window = int(np.ceil(self.settle_window / dt - 1e-9))
         elapsed = 0
-        quiet_since = None
+        # If the first coarse sample would leave too little time, check from rest.
+        quiet_since = 0 if deadline - window < self.frame_skip else None
         while elapsed < deadline:
             # Scan at control rate, then verify every physics step to reject oscillations.
             n = 1 if quiet_since is not None else min(self.frame_skip, deadline - elapsed)
@@ -231,7 +245,7 @@ class RobotWorldEnv(gym.Env):
         tcp_pos = self.data.site("tcp").xpos
         for _ in range(1000):
             self.target_pos = self.calculate_target_for_sphere()
-            if np.linalg.norm(tcp_pos - self.target_pos) > 0.5:
+            if np.linalg.norm(tcp_pos - self.target_pos) > TRAIN_MIN_DISTANCE_M:
                 return
         raise RuntimeError("Could not sample a target more than 0.5 m away in 1000 attempts.")
 
@@ -255,6 +269,9 @@ class RobotWorldEnv(gym.Env):
         if not self.legacy_checkpoint:
             # mj_step integrates qpos/qvel last. Refresh sites, contacts and IMU at that same time.
             mujoco.mj_forward(self.model, self.data)
+            # MuJoCo can auto-reset after divergence and leave a finite but invalid pose.
+            if self.data.warning.number.any() or not np.isfinite(self.data.qpos).all():
+                raise FloatingPointError(f"MuJoCo warning or non-finite state at step {self.steps_passed}.")
 
         tcp_pos = self.data.site_xpos[self.tcp_id]
         distance = np.linalg.norm(tcp_pos - self.target_pos)
@@ -285,7 +302,7 @@ class RobotWorldEnv(gym.Env):
         self.info["rewards"] = self.rewards.copy()
         self.info["is_success"] = bool(stayed_in_target)
         terminated = floor_crash or stayed_in_target
-        truncated = self.steps_passed >= self.max_steps or truncated_distance
+        truncated = not terminated and (self.steps_passed >= self.max_steps or truncated_distance)
         return self._get_obs(), reward, terminated, truncated, self._get_info()
 
     def _update_progress(self, distance):
@@ -352,8 +369,8 @@ class RobotWorldEnv(gym.Env):
     def calculate_target_for_sphere(self):
         """Sample the existing spherical sector, without a reachability test."""
         phi = self.np_random.uniform(0, 2 * np.pi)
-        theta = self.np_random.uniform(0.07, np.pi / 2)
-        radius = self.np_random.uniform(0.2, 0.55)
+        theta = self.np_random.uniform(*TRAIN_POLAR_RAD)
+        radius = self.np_random.uniform(*TRAIN_RADIUS_M)
         return np.array([
             radius * np.sin(theta) * np.cos(phi),
             radius * np.sin(theta) * np.sin(phi),

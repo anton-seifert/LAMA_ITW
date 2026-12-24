@@ -70,7 +70,10 @@ def log_test_summary(run, summary):
         return
     prefix = "test" if summary["benchmark_complete"] else "partial_test"
     keys = ("cases", "successes", "success_rate", "suite_version", "suite_sha256", "reset_failures")
-    run.summary.update({f"{prefix}/{key}": summary[key] for key in keys})
+    metrics = {f"{prefix}/{key}": summary[key] for key in keys}
+    for group, values in summary.get("sampling_groups", {}).items():
+        metrics.update({f"{prefix}/{group}/{key}": value for key, value in values.items()})
+    run.summary.update(metrics)
 
 
 class ValidationCallback(EvalCallback):

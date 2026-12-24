@@ -19,6 +19,28 @@ from shared.paths import PROJECT_ROOT
 
 
 class ContiPipelineTests(unittest.TestCase):
+    def test_success_and_collision_take_precedence_at_timeout(self):
+        from unittest.mock import patch
+        env = RobotWorldEnv(dict(get_config(), max_steps=2, duration_in_target=1))
+        self.addCleanup(env.close)
+        for crash in (True, False):
+            env.reset(options={"start_torque": [0] * 4, "target_pos": [0, 0, .6]})
+            _, _, terminated, truncated, _ = env.step([-1] * 4)
+            self.assertFalse(terminated or truncated)
+            with patch.object(env, "check_floor_collision", return_value=crash):
+                _, _, terminated, truncated, info = env.step([-1] * 4)
+            self.assertTrue(terminated)
+            self.assertFalse(truncated)
+            self.assertEqual(info["is_success"], not crash)
+
+    def test_solver_warning_cannot_count_as_success(self):
+        env = RobotWorldEnv(dict(get_config(), duration_in_target=0))
+        self.addCleanup(env.close)
+        env.reset(options={"start_torque": [0] * 4, "target_pos": [0, 0, .6]})
+        env.data.warning.number[mujoco.mjtWarning.mjWARN_BADQPOS] = 1
+        with self.assertRaisesRegex(FloatingPointError, "MuJoCo warning"):
+            env.step([-1] * 4)
+
     def test_sensors_match_integrated_pose_and_invalid_actions_do_not_advance(self):
         env = RobotWorldEnv(get_config())
         self.addCleanup(env.close)

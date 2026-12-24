@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from robots.conti.settings import get_config
-from robots.conti.env import ResetError
+from robots.conti.env import TRAIN_MIN_DISTANCE_M, ResetError, target_in_training_sector
 from robots.conti.runtime import episode, load_checkpoint_config, open_policy
 from robots.conti.test_set import load_cases, suite_path
 from shared.models import model_paths, result_directory
@@ -43,6 +43,15 @@ def evaluate_case(model, env, case, config):
     row = {"case_id": case["case_id"], "seed": case["seed"], "name": case.get("name", ""),
            "negative_test": case.get("negative_test", False), "reset_failure": "",
            "success": False, "floor_collision": False, "steps": 0}
+    if "start_tcp_m" in case:
+        distance = float(np.linalg.norm(np.asarray(case["start_tcp_m"]) - case["target_pos"]))
+        row["initial_distance_m"] = distance
+        if not target_in_training_sector(case["target_pos"]):
+            row["sampling_group"] = "outside_sector"
+        elif distance <= TRAIN_MIN_DISTANCE_M:
+            row["sampling_group"] = "short_start_distance"
+        else:
+            row["sampling_group"] = "training_geometry"
     total = distance_sum = squared_distance = effort = action_change = 0.
     hold = longest = 0
     peak = -1.
@@ -105,6 +114,11 @@ def summarize(rows, suite, cases_path, model_path):
                                and suite.get("kind", "benchmark") == "benchmark"),
     }
     # Keep failed starts in the success denominator, but never invent trajectory data.
+    for group in sorted({r["sampling_group"] for r in positives if "sampling_group" in r}):
+        subset = [r for r in positives if r.get("sampling_group") == group]
+        summary.setdefault("sampling_groups", {})[group] = {
+            "cases": len(subset), "success_rate": sum(r["success"] for r in subset) / len(subset),
+        }
     completed = [row for row in positives if not row["reset_failure"]]
     for metric in ("return", "steps", "final_distance_m", "mean_distance_m", "rms_distance_m",
                    "longest_hold_steps", "mean_squared_motor_torque_nm2", "sum_squared_action_changes",

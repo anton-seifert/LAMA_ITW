@@ -118,6 +118,21 @@ class ContiRuntimeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             select_cases(suite, case_id=42, limit=1)
 
+    def test_sampling_groups_separate_geometry_from_minimum_distance(self):
+        cases = [
+            dict(CASE, case_id=1, start_tcp_m=[-.4, 0, .3], target_pos=[.4, 0, .3]),
+            dict(CASE, case_id=2, start_tcp_m=[.4, 0, .3], target_pos=[.4, 0, .2]),
+            dict(CASE, case_id=3, start_tcp_m=[-.4, 0, .3], target_pos=[.4, 0, .4]),
+        ]
+        with patch("robots.conti.testing.episode", side_effect=ResetError("timeout")):
+            rows = [evaluate_case(None, None, case, get_config()) for case in cases]
+        self.assertEqual([r["sampling_group"] for r in rows],
+                         ["training_geometry", "short_start_distance", "outside_sector"])
+        suite = {"version": 2, "seed": 1, "cases": cases}
+        summary = summarize(rows, suite, __file__, Path(__file__))
+        self.assertEqual(sum(r["cases"] for r in summary["sampling_groups"].values()), 3)
+        self.assertEqual(summary["sampling_groups"]["outside_sector"]["success_rate"], 0)
+
     def test_failed_start_and_unreachable_case_are_separate(self):
         with patch("robots.conti.testing.episode", side_effect=ResetError("timeout")):
             failed = evaluate_case(None, None, CASE, get_config())

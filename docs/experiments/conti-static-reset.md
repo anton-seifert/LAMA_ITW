@@ -54,10 +54,20 @@ The original suite put 420/500 targets at 60–90° to vertical and had no
 targets at radius 0.30–0.40 m. With the new torque range the sampled radii
 are 0.498–0.600 m. The inner gap remains. Only 184/500 new targets lie in
 the original geometric training sector. Treat this as a test of static
-directional coverage, including extrapolation, not a uniform workspace test.
-Use separate validation cases for model selection.
+directional coverage with extrapolation. Use separate validation cases for model selection.
+
+The training sampler also requires more than 0.50 m from start to target.
+The evaluation reports the full score and these disjoint groups so that the
+two effects are visible. A point inside the sector need not be reachable.
+
+| Sampling group | Cases | Criterion |
+| --- | ---: | --- |
+| `training_geometry` | 130 | Inside the sector and more than 0.50 m from the start |
+| `short_start_distance` | 54 | Inside the sector and at most 0.50 m from the start |
+| `outside_sector` | 316 | Outside the sector, regardless of initial distance |
 
 An independent second pass reproduced all 500 targets and starts. All
 1,000 resets settled without warnings or floor contact. Maximum 100 ms
-drift was 0.706 mm for starts and 0.702 mm for targets. This verifies
+drift was 0.706 mm for starts and 0.702 mm for targets. Median / P95 simulated
+settling time was 4.53 / 4.95 s for starts and 4.62 / 5.05 s for goals. This verifies
 endpoints, not transitions, policy performance or hardware accuracy.

@@ -86,13 +86,15 @@ class MetricTests(unittest.TestCase):
     def test_partial_reports_cannot_overwrite_the_benchmark(self):
         run = Mock(disabled=False, summary={})
         summary = {"cases": 500, "successes": 400, "success_rate": 0.8, "reset_failures": 3,
-                   "suite_version": 2, "suite_sha256": "abc", "benchmark_complete": True}
+                   "suite_version": 2, "suite_sha256": "abc", "benchmark_complete": True,
+                   "sampling_groups": {"training_geometry": {"cases": 130, "success_rate": 0.9}}}
         log_test_summary(run, summary)
         log_test_summary(run, dict(summary, cases=1, successes=0, success_rate=0, benchmark_complete=False))
         self.assertEqual(run.summary["test/success_rate"], 0.8)
         self.assertEqual(run.summary["test/cases"], 500)
         self.assertEqual(run.summary["test/reset_failures"], 3)
         self.assertEqual(run.summary["test/suite_version"], 2)
+        self.assertEqual(run.summary["test/training_geometry/success_rate"], 0.9)
         self.assertEqual(run.summary["partial_test/cases"], 1)
         self.assertEqual(run.summary["partial_test/success_rate"], 0)
         log_test_summary(None, summary)
