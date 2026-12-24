@@ -32,10 +32,9 @@ class RobotWorldEnv(gym.Env):
     With gear=-1/pulley_radius, actuator length/velocity are signed motor-side
     radians/radians per second, and actuator force is ideal motor torque in N m.
 
-    One action advances 0.01 s (ten 0.001 s physics steps by default). Actions
-    in [-1, 1] are multiplied by the actuator's upper control limit. MuJoCo
-    then applies control limits [0, max_motor_torque_nm]. Negative actions
-    release the tendon (zero torque); positive actions pull it.
+    One action advances 0.01 s (ten 0.001 s physics steps by default).
+    Actions -1, 0, +1 request 0%, 50%, 100% of the operating torque.
+    Only legacy checkpoints use the original negative-action dead zone.
     """
 
     def __init__(self, config: dict, render_mode: str | None = None):
@@ -46,8 +45,11 @@ class RobotWorldEnv(gym.Env):
             radius = float(config["pulley_radius_m"])
             if not np.isfinite([torque, radius]).all() or torque <= 0 or radius <= 0:
                 raise ValueError("Motor torque and pulley radius must be finite and positive.")
+            control = float(config.get("max_control_torque_nm", torque))
+            if not 0 < control <= torque:
+                raise ValueError("max_control_torque_nm must be positive and <= max_motor_torque_nm.")
             self.model.actuator_gear[:, 0] = -1.0 / radius
-            self.model.actuator_ctrlrange[:] = [0, torque]
+            self.model.actuator_ctrlrange[:] = [0, control]
             self.model.actuator_ctrllimited[:] = True
             self.model.actuator_forcerange[:] = [0, torque]
             self.model.actuator_forcelimited[:] = True
@@ -99,7 +101,7 @@ class RobotWorldEnv(gym.Env):
         self.steps_passed = 0
         self.steps_passed_in_goal_range_total = 0
         self.total_distance = 0
-        self.last_action = np.zeros(self.model.nu, dtype=int)
+        self.last_action = np.zeros(self.model.nu, dtype=np.float32)
         self.info = {}
         self.rewards = {}
         self.viewer = None
@@ -142,9 +144,10 @@ class RobotWorldEnv(gym.Env):
         self.rewards = {}
         self.steps_passed = 0
         self.steps_passed_in_goal_range_total = 0
-        self.last_action = np.zeros(self.model.nu, dtype=int)
-
         self._reset_robot()
+        # Include the torque actually applied during settling in the first action delta.
+        self.last_action = (np.zeros(self.model.nu, dtype=np.float32) if self.legacy_checkpoint
+                            else (2 * self.data.ctrl / self.model.actuator_ctrlrange[:, 1] - 1).astype(np.float32))
         mujoco.mj_forward(self.model, self.data)
         self._reset_target()
         self._update_target_marker()
@@ -250,8 +253,9 @@ class RobotWorldEnv(gym.Env):
             raise ValueError("Action must contain one finite value per motor.")
         self.steps_passed += 1
         action = np.clip(action, -1, 1)
-        self.data.ctrl[:] = np.clip(action * self.model.actuator_ctrlrange[:, 1],
-                                   self.model.actuator_ctrlrange[:, 0], self.model.actuator_ctrlrange[:, 1])
+        fraction = np.maximum(action, 0) if self.legacy_checkpoint else (action + 1.0) / 2.0
+        previous_torque = self.data.ctrl.copy()
+        self.data.ctrl[:] = fraction * self.model.actuator_ctrlrange[:, 1]
         mujoco.mj_step(self.model, self.data, nstep=self.frame_skip)
         if not self.legacy_checkpoint:
             # mj_step integrates qpos/qvel last. Refresh sites, contacts and IMU at that same time.
@@ -272,6 +276,8 @@ class RobotWorldEnv(gym.Env):
             "distance": distance,
             "total_distance": self.total_distance,
             "energy": action_change,
+            "motor_torque_nm": self.data.ctrl.copy(),
+            "delta_torque_nm": self.data.ctrl - previous_torque,
             "steps_passed": self.steps_passed,
             "floor_crash": floor_crash,
             "reached_target": reached_target,

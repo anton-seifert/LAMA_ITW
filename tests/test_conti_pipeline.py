@@ -41,7 +41,7 @@ class ContiPipelineTests(unittest.TestCase):
             config["robot_model_path"] = f"assets/{asset}"
             env = RobotWorldEnv(config)
             try:
-                for action, torque in ((-1, 0), (0, 0), (1, 4.6), (2, 4.6)):
+                for action, torque in ((-2, 0), (-1, 0), (-.5, .025), (0, .05), (1, .1), (2, .1)):
                     env.reset(seed=3)
                     start_time = env.data.time
                     env.step(np.full(4, action, dtype=np.float32))
@@ -54,9 +54,32 @@ class ContiPipelineTests(unittest.TestCase):
                 mujoco.mj_forward(env.model, env.data)
                 if env.data.ten_J.size == env.model.ntendon * env.model.nv:
                     jacobian = env.data.ten_J.reshape(env.model.ntendon, env.model.nv)
-                    np.testing.assert_allclose(env.data.qfrc_actuator, jacobian.T @ np.full(4, -460), atol=1e-8)
+                    np.testing.assert_allclose(env.data.qfrc_actuator, jacobian.T @ np.full(4, -10), atol=1e-8)
             finally:
                 env.close()
+
+    def test_torque_history_and_legacy_mapping(self):
+        config = get_config()
+        for invalid in (0, 4.61, np.nan):
+            with self.assertRaisesRegex(ValueError, "max_control_torque_nm"):
+                RobotWorldEnv(dict(config, max_control_torque_nm=invalid))
+        env = RobotWorldEnv(config)
+        self.addCleanup(env.close)
+        case = {"start_torque": [0.025] * 4, "target_pos": [0, 0, .4]}
+        obs, _ = env.reset(options=case)
+        np.testing.assert_allclose(obs["agent"][-4:], -.5)
+        _, _, _, _, info = env.step([-.5] * 4)
+        self.assertEqual(info["energy"], 0)
+        np.testing.assert_allclose(info["delta_torque_nm"], 0)
+        np.testing.assert_allclose(env.model.actuator_forcerange[:, 1], 4.6)
+        with self.assertRaisesRegex(ValueError, "start_torque"):
+            env.reset(options=dict(case, start_torque=[.101] * 4))
+        config.pop("max_control_torque_nm")
+        old = RobotWorldEnv(dict(config, legacy_checkpoint=True))
+        self.addCleanup(old.close)
+        old.reset(options=case)
+        old.step([-1, 0, .5, 1])
+        np.testing.assert_allclose(old.data.ctrl, [0, 0, 2.3, 4.6])
 
     def test_seeded_resets_and_extreme_rollouts(self):
         config = get_config()

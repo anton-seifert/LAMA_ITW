@@ -22,8 +22,9 @@ Settings = {
     "output_root": "robots/conti",  # Relative to the repository, never to cwd.
     "robot": "conti",
     "max_motor_torque_nm": 4.6,
+    "max_control_torque_nm": 0.1,  # Provisional nominal simulation range, not a hardware rating.
     "pulley_radius_m": 0.01,
-    "reset_torque_fraction": 0.25,
+    "reset_torque_fraction": 0.75,  # Fraction of the operating limit, not the motor rating.
     # Simulation thresholds measured on independent starts. Units apply per DOF.
     "settling_timeout_s": 7.0,
     "settling_window_s": 0.1,

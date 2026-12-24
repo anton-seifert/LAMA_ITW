@@ -83,7 +83,7 @@ def test(general_config=None, timestamp=None, trained_model_path=None,
                 total_reward += float(reward[0])
                 distance_sum += distance
                 squared_distance += distance * distance
-                effort += float(np.sum(np.square(np.clip(action[0], 0, 1) * config["max_motor_torque_nm"])))
+                effort += float(np.sum(np.square(info["motor_torque_nm"])))
                 action_change += float(info["energy"])
                 collision |= bool(info["floor_crash"])
                 hold_steps = hold_steps + 1 if info["reached_target"] else 0
