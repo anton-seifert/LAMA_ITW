@@ -1,6 +1,7 @@
 """Physical transmission, episode boundaries and fixed-benchmark regressions."""
 
 from copy import deepcopy
+import json
 import tempfile
 from pathlib import Path
 import unittest
@@ -12,13 +13,53 @@ from stable_baselines3.common.vec_env import DummyVecEnv
 
 from robots.conti.config_baseline import get_config
 from robots.conti.env import RobotWorldEnv
-from robots.conti.test_set import generate_cases, load_cases
+from robots.conti.runtime import snapshot_xml
+from robots.conti.test_set import generate_cases, load_cases, physics_signature
 from robots.conti.testing import test as evaluate, wilson_interval
 from shared.models import model_paths
 from shared.paths import PROJECT_ROOT
 
 
 class ContiPipelineTests(unittest.TestCase):
+    def test_standalone_viewer_uses_operating_range_with_separate_ceiling(self):
+        config = get_config()
+        for asset in ("continuums_robot.xml", "continuums_robot_spring.xml"):
+            with self.subTest(asset=asset):
+                xml = PROJECT_ROOT / "assets" / asset
+                model = mujoco.MjModel.from_xml_path(str(xml))
+                np.testing.assert_array_equal(model.actuator_ctrlrange[:, 1], config["max_control_torque_nm"])
+                np.testing.assert_array_equal(model.actuator_forcerange[:, 1], config["max_motor_torque_nm"])
+                data = mujoco.MjData(model)
+                data.ctrl[0] = 4.6
+                mujoco.mj_step(model, data, nstep=1000)
+                self.assertAlmostEqual(data.actuator_force[0], config["max_control_torque_nm"])
+                self.assertFalse(data.warning.number.any())
+
+    def test_suite_matches_effective_motor_limits_and_preserves_old_runs(self):
+        config = get_config()
+        source = (PROJECT_ROOT / config["robot_model_path"]).read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            # Reconstruct the old slider range. The environment overrides it before stepping.
+            old = path / "old.xml"
+            old.write_text(source.replace('ctrlrange="0 0.1"', 'ctrlrange="0 4.6"'))
+            previous = dict(config, robot_model_path=str(old))
+            old_signature = physics_signature(previous, source_only=True)
+            self.assertNotEqual(old_signature, physics_signature(config, source_only=True))
+            snapshot_xml(previous, path / "robot.xml")
+            self.assertEqual(physics_signature(previous), physics_signature(config))
+            self.assertEqual(len(load_cases(config=previous)["cases"]), 500)
+            # Existing source-based diagnostic files must still work with their own checkpoint.
+            saved = path / "diagnostics.json"
+            saved.write_text(json.dumps({"version": 2, "physics": old_signature, "cases": [{"case_id": 1}]}))
+            load_cases(saved, previous)
+            with self.assertRaisesRegex(ValueError, "physics differs"):
+                load_cases(saved, config)
+            changed = path / "mass.xml"
+            changed.write_text(source.replace('density="100"', 'density="90"'))
+            with self.assertRaisesRegex(ValueError, "physics differs"):
+                load_cases(config=dict(config, robot_model_path=str(changed)))
+
     def test_success_and_collision_take_precedence_at_timeout(self):
         from unittest.mock import patch
         env = RobotWorldEnv(dict(get_config(), max_steps=2, duration_in_target=1))

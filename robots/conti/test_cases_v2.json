@@ -3,7 +3,7 @@
   "kind": "benchmark",
   "seed": 20261224,
   "physics": {
-    "xml_sha256": "3f343e5ebc228478e0e4141ee2e24b1eadd8377fd976df56cb4c1ed2373e26c9",
+    "effective_xml_sha256": "432c42087935be6f58abf2e3e061c280f6876ab2c4421d1a54cdfcbe0c7e4263",
     "max_motor_torque_nm": 4.6,
     "pulley_radius_m": 0.01,
     "control_timestep_s": 0.01,

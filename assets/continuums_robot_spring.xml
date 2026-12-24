@@ -154,12 +154,12 @@
             <site site="s74"/>
         </spatial>
     </tendon>
-    <!-- Ideal 1 cm pulley: positive motor torque pulls with F = torque / 0.01. -->
+    <!-- 10 mm pulley. Slider range 0-0.1 Nm pulls up to 10 N. The separate motor ceiling is 4.6 Nm. -->
     <actuator>
-        <motor tendon="1" gear="-100" ctrlrange="0 4.6" ctrllimited="true" forcerange="0 4.6" forcelimited="true"/>
-        <motor tendon="2" gear="-100" ctrlrange="0 4.6" ctrllimited="true" forcerange="0 4.6" forcelimited="true"/>
-        <motor tendon="3" gear="-100" ctrlrange="0 4.6" ctrllimited="true" forcerange="0 4.6" forcelimited="true"/>
-        <motor tendon="4" gear="-100" ctrlrange="0 4.6" ctrllimited="true" forcerange="0 4.6" forcelimited="true"/>
+        <motor tendon="1" gear="-100" ctrlrange="0 0.1" ctrllimited="true" forcerange="0 4.6" forcelimited="true"/>
+        <motor tendon="2" gear="-100" ctrlrange="0 0.1" ctrllimited="true" forcerange="0 4.6" forcelimited="true"/>
+        <motor tendon="3" gear="-100" ctrlrange="0 0.1" ctrllimited="true" forcerange="0 4.6" forcelimited="true"/>
+        <motor tendon="4" gear="-100" ctrlrange="0 0.1" ctrllimited="true" forcerange="0 4.6" forcelimited="true"/>
     </actuator>
     <!-- Observation order: TCP accelerometer XYZ, then gyro XYZ. -->
     <sensor>

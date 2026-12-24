@@ -54,9 +54,8 @@ def make_envs(config, count=1, *, training=False, seed=None, vector_class=DummyV
         raise
 
 
-def snapshot_xml(config, destination):
-    """Keep source precision and make the saved MJCF usable outside the environment."""
-    source = project_path(config["robot_model_path"]).read_bytes()
+def effective_xml(source, config):
+    """Apply the same transmission settings for snapshots and test-suite identity."""
     root = ET.fromstring(source)
     motors = root.findall("actuator/motor")
     if len(motors) != 4 or root.find("include") is not None:
@@ -67,7 +66,13 @@ def snapshot_xml(config, destination):
             ctrlrange=f'0 {config["max_control_torque_nm"]}', ctrllimited="true",
             forcerange=f'0 {config["max_motor_torque_nm"]}', forcelimited="true",
         )
-    snapshot = ET.tostring(root, encoding="utf-8") + b"\n"
+    return ET.tostring(root, encoding="utf-8") + b"\n"
+
+
+def snapshot_xml(config, destination):
+    """Keep source precision and make the saved MJCF usable outside the environment."""
+    source = project_path(config["robot_model_path"]).read_bytes()
+    snapshot = effective_xml(source, config)
     destination.write_bytes(snapshot)
     config["source_xml_sha256"] = hashlib.sha256(source).hexdigest()
     config["snapshot_sha256"] = hashlib.sha256(snapshot).hexdigest()

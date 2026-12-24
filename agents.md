@@ -27,6 +27,8 @@ legacy suite. Use --smoke for a short baseline run or --skip-test for training.
 The nominal model uses 1 ms implicitfast physics and 10 ms control. Map each
 action in [-1, 1] linearly to [0, 0.1] N m (provisional), with a separate
 4.6 N m actuator ceiling and 10 mm pulley (gear=-100, pulling only).
+The nominal and spring viewer sliders use the baseline operating limit.
+New suites match the effective XML checksum after transmission overrides.
 Monitor TCP and per-DOF velocities for 100 ms before accepting a reset.
 Use runtime.make_envs for train, validation, evaluation and replay. Only
 training updates normalization. Load saved checkpoints with matching config,

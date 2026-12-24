@@ -215,6 +215,9 @@ Erreichbarkeit ist damit nicht garantiert.
 +1 ergeben linear 0, 0,05 und 0,1 N·m. Das vorläufige Betriebslimit ist
 von der 4,6-N·m-Aktuatorgrenze getrennt. Bei 10 mm Rollenradius und
 `gear=-100` entsprechen 0,1 N·m einem idealen Seilzug von 10 N.
+Die Slider der nominalen und der Spring-XML verwenden ebenfalls 0–0,1 N·m.
+Das separat generierte parametrische Modell behält den vollen Bereich
+für die axialen Stresstests.
 
 **Observation.** Die 21 Eingänge der Baseline werden nach dem letzten
 Physikschritt ausgelesen. Beim Reset enthält die History bereits die

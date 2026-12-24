@@ -10,6 +10,7 @@ import mujoco
 
 from robots.conti.settings import get_config
 from robots.conti.env import RobotWorldEnv, ResetError
+from robots.conti.runtime import effective_xml
 from shared.paths import project_path
 
 LEGACY_CASES = Path(__file__).with_name("test_cases.json")
@@ -41,14 +42,20 @@ def settled_pose(env, torque, seed):
     return xyz
 
 
-def physics_signature(config):
+def physics_signature(config, *, source_only=False):
     signature = {
-        "xml_sha256": config.get("source_xml_sha256") or hashlib.sha256(
-            project_path(config["robot_model_path"]).read_bytes()).hexdigest(),
         "max_motor_torque_nm": config["max_motor_torque_nm"],
         "pulley_radius_m": config["pulley_radius_m"],
         "control_timestep_s": config["control_timestep_s"],
     }
+    if source_only or config.get("legacy_checkpoint"):
+        # Older suites recorded the input file before applying transmission overrides.
+        signature["xml_sha256"] = config.get("source_xml_sha256") or hashlib.sha256(
+            project_path(config["robot_model_path"]).read_bytes()).hexdigest()
+    else:
+        # Changing a slider default must not invalidate byte-identical run snapshots.
+        signature["effective_xml_sha256"] = config.get("snapshot_sha256") or hashlib.sha256(
+            effective_xml(project_path(config["robot_model_path"]).read_bytes(), config)).hexdigest()
     if not config.get("legacy_checkpoint"):
         signature.update({key: config[key] for key in
                           ("max_control_torque_nm", "reset_torque_fraction", "settling_timeout_s",
@@ -125,7 +132,8 @@ def load_cases(path=None, config=None):
     suite = json.loads(suite_path(config or {}, path).read_text())
     if suite["version"] not in (1, 2) or not suite["cases"]:
         raise ValueError("Unsupported or empty continuum test suite.")
-    if config is not None and suite["physics"] != physics_signature(config):
+    if config is not None and suite["physics"] != physics_signature(
+            config, source_only="xml_sha256" in suite["physics"]):
         raise ValueError("Test suite physics differs from the checkpoint. Generate a separate matching suite.")
     ids = [row["case_id"] for row in suite["cases"]]
     if len(set(ids)) != len(ids):

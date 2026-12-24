@@ -27,6 +27,14 @@ folding, including a median nominal TCP height of −127 mm for the 1.15 N·m
 group. The simulation operating limit is provisionally 0.1 N·m, with random
 resets up to 0.075 N·m. Neither limit qualifies hardware operation.
 
+The nominal and spring XML slider ranges now match the 0.1 N·m baseline.
+To reproduce the higher-load diagnostic groups above, explicitly override
+`max_control_torque_nm` to 4.6 in a temporary simulation config. The
+actuator force ceiling stays at 4.6 N·m. For new suites the model identity
+uses the XML hash after transmission overrides. This preserves the same
+500 pairs and the same effective XML when only the viewer defaults change.
+Existing source-based suites still require the matching original source hash.
+
 At the random start limit of 0.075 N·m, all 32 independent commands per
 model passed on the first attempt. The table shows simulated time, distance
 from the base and vertical height at reset.
