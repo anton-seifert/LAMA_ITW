@@ -24,6 +24,13 @@ Settings = {
     "max_motor_torque_nm": 4.6,
     "pulley_radius_m": 0.01,
     "reset_torque_fraction": 0.25,
+    # Simulation thresholds measured on independent starts. Units apply per DOF.
+    "settling_timeout_s": 7.0,
+    "settling_window_s": 0.1,
+    "settling_tcp_m_s": 0.004,
+    "settling_angular_rad_s": 0.05,
+    "settling_axial_m_s": 0.001,
+    "reset_attempts": 8,
     "control_timestep_s": 0.01,  # Ten 1 ms physics substeps per action.
     "test_cases": 500,
     "test_seed": 20260911,  # Separate from training and callback evaluation.

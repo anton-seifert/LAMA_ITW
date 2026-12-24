@@ -15,6 +15,10 @@ import numpy as np
 from shared.paths import project_path
 
 
+class ResetError(RuntimeError):
+    """A fixed start failed, or all bounded random reset attempts failed."""
+
+
 class RobotWorldEnv(gym.Env):
     """Reach a world-frame target and remain within its goal radius.
 
@@ -61,6 +65,21 @@ class RobotWorldEnv(gym.Env):
         self.floor_id = self.model.geom("floor").id
         self.tcp_id = self.model.site("tcp").id
         self.floor_level = self.model.geom_pos[self.floor_id][2]
+        self.reset_attempts = config.get("reset_attempts", 8)
+        if not isinstance(self.reset_attempts, int) or self.reset_attempts < 1:
+            raise ValueError("reset_attempts must be a positive integer.")
+        self.settle_timeout = config.get("settling_timeout_s", 7.0)
+        self.settle_window = config.get("settling_window_s", 0.1)
+        self.tcp_limit = config.get("settling_tcp_m_s", 0.004)
+        angular = config.get("settling_angular_rad_s", 0.05)
+        axial = config.get("settling_axial_m_s", 0.001)
+        limits = np.array([self.settle_window, self.settle_timeout, self.tcp_limit, angular, axial])
+        if not np.isfinite(limits).all() or np.any(limits <= 0) or self.settle_window > self.settle_timeout:
+            raise ValueError("Settling limits must be finite and positive, with window <= timeout.")
+        # A ball joint has three angular velocities but four quaternion coordinates.
+        slides = self.model.jnt_type[self.model.dof_jntid] == mujoco.mjtJoint.mjJNT_SLIDE
+        self.velocity_limits = np.where(slides, axial, angular)
+        self._tcp_velocity = np.empty(6)
 
         self.goal_distance = config.get("goal_distance", 0.1)
         self.max_steps = config.get("max_steps", 1_000)
@@ -138,40 +157,71 @@ class RobotWorldEnv(gym.Env):
             "reached_target": False,
             "start_pos": self.data.qpos.tolist(),
             "start_vel": self.data.qvel.tolist(),
+            "start_torque": self.data.ctrl.copy(),
+            "settling_time_s": float(self.data.time),
             "target": self.target_pos,
             "best_distance": np.linalg.norm(self.data.site("tcp").xpos - self.target_pos),
         })
         return self._get_obs(), self._get_info()
 
     def _reset_robot(self):
-        if self._episode_options is not None:
+        fixed = self._episode_options is not None
+        if fixed:
             controls = np.asarray(self._episode_options["start_torque"], dtype=float)
             if (controls.shape != (self.model.nu,) or not np.isfinite(controls).all()
                     or np.any(controls < self.model.actuator_ctrlrange[:, 0])
                     or np.any(controls > self.model.actuator_ctrlrange[:, 1])):
                 raise ValueError("start_torque must contain one in-range control per motor.")
-            self.data.ctrl[:] = controls
-            self._settle_robot()
-            return
-
-        for _ in range(100):
+        attempts = 1 if fixed else (100 if self.legacy_checkpoint else self.reset_attempts)
+        for attempt in range(1, attempts + 1):
             mujoco.mj_resetData(self.model, self.data)
-            self.data.ctrl[:] = (self.np_random.uniform(0, 1, size=self.model.nu)
-                                 * self.model.actuator_ctrlrange[:, 1] * self.reset_torque_fraction)
-            self._settle_robot()
-            if not self.check_floor_collision():
+            if not fixed:
+                controls = (self.np_random.uniform(0, 1, size=self.model.nu)
+                            * self.model.actuator_ctrlrange[:, 1] * self.reset_torque_fraction)
+            self.data.ctrl[:] = controls
+            if self._settle_robot() and ((self.legacy_checkpoint and fixed) or not self.check_floor_collision()):
+                self.info["reset_attempts"] = attempt
                 return
-
-        raise RuntimeError("Could not sample a collision-free start in 100 attempts.")
+        raise ResetError(f"No stable, collision-free start after {attempts} attempt(s): {self._reset_failure}")
 
     def _settle_robot(self):
-        """Advance up to 50 steps, using the existing velocity-based stop rule."""
-        for _ in range(50):
-            mujoco.mj_step(self.model, self.data, nstep=self.frame_skip)
-            # This is a velocity score, not mass-weighted kinetic energy.
-            velocity_score = 0.5 * np.sum(self.data.qvel**2)
-            if velocity_score < 0.5:
-                break
+        """Find a quiet interval under constant torque without zeroing velocities."""
+        self._reset_failure = "floor contact"
+        if self.legacy_checkpoint:
+            for _ in range(50):
+                mujoco.mj_step(self.model, self.data, nstep=self.frame_skip)
+                if 0.5 * np.sum(self.data.qvel**2) < 0.5:
+                    break
+            return True
+
+        dt = self.model.opt.timestep
+        deadline = int(np.floor(self.settle_timeout / dt + 1e-9))
+        window = int(np.ceil(self.settle_window / dt - 1e-9))
+        elapsed = 0
+        quiet_since = None
+        while elapsed < deadline:
+            # Scan at control rate, then verify every physics step to reject oscillations.
+            n = 1 if quiet_since is not None else min(self.frame_skip, deadline - elapsed)
+            mujoco.mj_step(self.model, self.data, nstep=n)
+            elapsed += n
+            mujoco.mj_forward(self.model, self.data)
+            if self.data.warning.number.any() or not np.isfinite(self.data.qpos).all():
+                self._reset_failure = "MuJoCo warning or non-finite state"
+                return False
+            if self.check_floor_collision():
+                return False
+            mujoco.mj_objectVelocity(self.model, self.data, mujoco.mjtObj.mjOBJ_SITE,
+                                     self.tcp_id, self._tcp_velocity, 0)
+            if (np.linalg.norm(self._tcp_velocity[3:]) < self.tcp_limit
+                    and np.all(np.abs(self.data.qvel) < self.velocity_limits)):
+                if quiet_since is None:
+                    quiet_since = elapsed
+                if elapsed - quiet_since >= window:
+                    return True
+            else:
+                quiet_since = None
+        self._reset_failure = f"settling timeout ({self.settle_timeout:g} s)"
+        return False
 
     def _reset_target(self):
         if self._episode_options is not None:

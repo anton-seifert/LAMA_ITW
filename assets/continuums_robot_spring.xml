@@ -1,7 +1,8 @@
 <mujoco model="continuums_robot">
     <!-- Experimental continuum model with additional axial compression joints. -->
     <default>
-        <joint stiffness ="2" damping="0.1" springref="0" range="0 45" limited="true"/>
+        <!-- Resolve the joint stop on the 1 ms integration scale under tendon load. -->
+        <joint stiffness="2" damping="0.1" springref="0" range="0 45" limited="true" solreflimit="0.002 1"/>
         <tendon stiffness="0" damping="0.1" width="0.005"/>
         <geom density="100" />
     </default>
@@ -107,6 +108,10 @@
             </body>
         </body>
     </worldbody>
+    <!-- The base sphere and first capsule share a pivot by construction. -->
+    <contact>
+        <exclude body1="base" body2="spine1"/>
+    </contact>
     <tendon>
         <spatial name="1" width="0.005" rgba="1 0 0 1">
             <site site="s01"/>
