@@ -81,7 +81,12 @@ def train(config=None, *, final_evaluation=None):
         raise ValueError(f"Unsupported continuum algorithm {algo!r}; choose PPO or SAC.")
     hyperparams = dict(config[f"model_kwargs_{algo}"])
     hyperparams.setdefault("seed", config.get("seed", 42))
-    n_train_envs = N_ENV_MAP[config.get("PC", "An")]
+    n_train_envs = config.get("n_train_envs")
+    if n_train_envs is None:
+        n_train_envs = N_ENV_MAP[config.get("PC", "An")]
+    if type(n_train_envs) is not int or n_train_envs < 1:
+        raise ValueError("n_train_envs must be a positive integer.")
+    config["n_train_envs"] = n_train_envs
     total_timesteps = config.get("timesteps_per_env", 100) * n_train_envs
     checkpoint_dir = model_paths(config)[0].parent
     checkpoint_dir.mkdir(parents=True, exist_ok=False)

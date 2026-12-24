@@ -13,6 +13,7 @@ import torch.nn as nn
 Settings = {
     # Runtime and model selection.
     "PC": "An",  # Worker presets in train.py: An=26, Ar=30, IT=11.
+    # Optional: add "n_train_envs": 4 to override the PC preset.
     "robot_model_path": "assets/continuums_robot.xml",
     "render_mode": "human",  # Used by the renderer; training does not open a viewer.
     "seed": 42,

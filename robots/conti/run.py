@@ -5,6 +5,7 @@ Train, save, then evaluate on the fixed continuum test set.
 
 import sys
 import argparse
+import os
 from pathlib import Path
 
 
@@ -32,11 +33,33 @@ def main(config=None, *, evaluate=True, cases_path=None):
     return train(config=config)
 
 
+def smoke():
+    """Run two short PPO rollouts on the baseline, without the held-out suite."""
+    from robots.conti.config_baseline import get_config as baseline
+    from robots.conti.runtime import episode, load_checkpoint_config, open_policy
+
+    config = baseline()
+    config.update(timestamp=config["timestamp"] + "-smoke", n_train_envs=2,
+                  max_steps=8, timesteps_per_env=12, n_check_envs=2,
+                  n_eval_episodes=3, eval_freq=6)
+    config["model_kwargs_PPO"].update(n_steps=6, batch_size=6, n_epochs=1)
+    path = main(config, evaluate=False)
+    with open_policy(path, load_checkpoint_config(path)) as (policy, env):
+        steps = sum(1 for _ in episode(policy, env))
+    print(f"Smoke check passed. Reloaded {path} and ran {steps} control steps.")
+
+
 def cli():
     parser = argparse.ArgumentParser(description="Train continuum, then evaluate on 500 fixed cases.")
-    parser.add_argument("--skip-test", action="store_true", help="Train without running the held-out evaluation.")
-    parser.add_argument("--cases", type=Path, help="Separate matching benchmark for another robot model.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--skip-test", action="store_true", help="Train without running the held-out evaluation.")
+    mode.add_argument("--cases", type=Path, help="Separate matching benchmark for another robot model.")
+    mode.add_argument("--smoke", action="store_true",
+                      help="Check the baseline PPO pipeline with 24 transitions, no W&B or benchmark.")
     args = parser.parse_args()
+    if args.smoke:
+        os.environ["WANDB_MODE"] = "disabled"
+        return smoke()
     main(evaluate=not args.skip_test, cases_path=args.cases)
 
 
