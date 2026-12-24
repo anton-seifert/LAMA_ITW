@@ -2,18 +2,20 @@
 
 from contextlib import ExitStack
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import mujoco
 import numpy as np
 
 from robots.conti.config_baseline import get_config
-from robots.conti.env import ResetError
+from robots.conti.env import ResetError, RobotWorldEnv
 from robots.conti.runtime import episode, make_envs, snapshot_xml
 from robots.conti.testing import evaluate_case, passed, select_cases, summarize
+from shared.viewer import prefer_x11, require_display
 
 
 CASE = {"case_id": 42, "seed": 719, "start_torque": [.04, 0, .02, 0],
@@ -21,6 +23,54 @@ CASE = {"case_id": 42, "seed": 719, "start_torque": [.04, 0, .02, 0],
 
 
 class ContiRuntimeTests(unittest.TestCase):
+    def test_native_viewer_cannot_change_policy_state(self):
+        screen = MagicMock()
+        with RobotWorldEnv(get_config(), render_mode="human") as robot, \
+                patch("robots.conti.env.require_display"), \
+                patch("robots.conti.env.viewer.launch_passive", return_value=screen) as launch:
+            robot.reset(options=CASE)
+            robot.render()
+            display_model, display_data = launch.call_args.args
+            self.assertIsNot(display_model, robot.model)
+            self.assertIsNot(display_data, robot.data)
+
+            def slider_and_mouse_input():
+                display_data.ctrl[:] = 0.
+                display_data.xfrc_applied[:] = 12.
+                display_model.opt.gravity[:] = 0.
+                display_data.qpos[:] = 0.
+
+            screen.sync.side_effect = slider_and_mouse_input
+            robot.step(np.ones(4))
+            before = robot.data.qpos.copy()
+            robot.render()
+            np.testing.assert_array_equal(robot.data.qpos, before)
+            np.testing.assert_array_equal(robot.data.ctrl, [.1] * 4)
+            self.assertFalse(robot.data.xfrc_applied.any())
+            self.assertLess(robot.model.opt.gravity[2], 0.)
+            screen.sync.side_effect = None
+            robot.render()
+            np.testing.assert_array_equal(display_data.qpos, robot.data.qpos)
+            np.testing.assert_array_equal(display_data.ctrl, robot.data.ctrl)
+            np.testing.assert_array_equal(display_data.mocap_pos, robot.data.mocap_pos)
+            np.testing.assert_array_equal(display_data.site("tcp").xpos, robot.data.site("tcp").xpos)
+            self.assertFalse(display_data.xfrc_applied.any())
+        screen.close.assert_called_once()
+
+    def test_viewer_backend_respects_explicit_and_wayland_only_sessions(self):
+        with patch("shared.viewer.sys.platform", "linux"), patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(ValueError, "timeline"):
+                require_display()
+            os.environ.update(XDG_SESSION_TYPE="wayland", WAYLAND_DISPLAY="wayland-0")
+            prefer_x11()
+            self.assertNotIn("PYGLFW_LIBRARY_VARIANT", os.environ)
+            os.environ["DISPLAY"] = ":0"
+            prefer_x11()
+            self.assertEqual(os.environ["PYGLFW_LIBRARY_VARIANT"], "x11")
+            os.environ["PYGLFW_LIBRARY_VARIANT"] = "wayland"
+            prefer_x11()
+            self.assertEqual(os.environ["PYGLFW_LIBRARY_VARIANT"], "wayland")
+
     def test_timeline_contains_reset_and_final_pose_from_one_rollout(self):
         from robots.conti.timeline import Timeline
 

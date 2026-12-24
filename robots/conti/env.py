@@ -4,7 +4,7 @@ The XML defines physics and sensor ordering. This module owns episode setup,
 policy observations, task progress, reward components, and optional rendering.
 """
 
-from copy import deepcopy
+from copy import copy, deepcopy
 
 import gymnasium as gym
 import mujoco
@@ -14,6 +14,7 @@ import numpy as np
 from robots.conti.bending import ModuleBending
 from robots.conti.observations import ObservationLayout
 from shared.paths import project_path
+from shared.viewer import require_display
 
 
 TRAIN_RADIUS_M = (0.2, 0.55)
@@ -389,8 +390,25 @@ class RobotWorldEnv(gym.Env):
             return self._get_rgb_array()
         if self.render_mode == "human":
             if self.viewer is None:
-                self.viewer = viewer.launch_passive(self.model, self.data)
+                require_display()
+                # GUI controls can write to both MjModel and MjData during sync.
+                self._display_model = copy(self.model)
+                self._display_data = mujoco.MjData(self._display_model)
+                spec = mujoco.mjtState.mjSTATE_INTEGRATION
+                self._display_state = np.empty(mujoco.mj_stateSize(self.model, spec))
+                self._copy_display_state()
+                self.viewer = viewer.launch_passive(self._display_model, self._display_data)
+            else:
+                with self.viewer.lock():
+                    self._copy_display_state()
             self.viewer.sync()
+
+    def _copy_display_state(self):
+        # A one-way copy includes the target marker, controls and forces at the same instant.
+        spec = mujoco.mjtState.mjSTATE_INTEGRATION
+        mujoco.mj_getState(self.model, self.data, self._display_state, spec)
+        mujoco.mj_setState(self._display_model, self._display_data, self._display_state, spec)
+        mujoco.mj_forward(self._display_model, self._display_data)
 
     def _get_rgb_array(self):
         if not hasattr(self, "renderer"):
@@ -405,4 +423,5 @@ class RobotWorldEnv(gym.Env):
         if self.viewer is not None:
             self.viewer.close()
             self.viewer = None
+            del self._display_model, self._display_data, self._display_state
         super().close()

@@ -13,6 +13,7 @@ env/
 
 # MuJoCo Logs oder temporäre Dateien (optional)
 *.log
+MUJOCO_LOG.TXT
 
 tensorboard/
 monitor_logs/

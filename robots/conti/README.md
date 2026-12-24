@@ -63,12 +63,21 @@ python -m shared.render conti --timestamp "$RUN" --mode timeline
 python -m shared.render conti --timestamp "$RUN" --mode video --speed 0.25
 
 # Nur die nominale XML im Viewer öffnen, ohne Policy und ohne Training
+if [ "${XDG_SESSION_TYPE:-}" = wayland ] && [ -n "${DISPLAY:-}" ]; then
+    export PYGLFW_LIBRARY_VARIANT="${PYGLFW_LIBRARY_VARIANT:-x11}"
+fi
 python -m mujoco.viewer --mjcf=assets/continuums_robot.xml
 ```
 
 `--speed` ändert nur die Wiedergabe. Die Simulation behält ihren Control Step.
 Für den Export auf Linux ohne Display funktioniert bei verfügbarem EGL z. B.
 `MUJOCO_GL=egl python -m shared.render conti --timestamp "$RUN" --mode timeline`.
+
+Im nativen Replay zeigt der Viewer eine Kopie des aktuellen Zustands.
+Slider und Mauskräfte ändern den Policy-Lauf dadurch nicht. Für manuelle
+Eingriffe die XML direkt im Viewer öffnen. Die beiden Replay-Befehle wählen
+auf Wayland mit verfügbarem X11 automatisch X11. Eine explizite Einstellung
+von `PYGLFW_LIBRARY_VARIANT` hat Vorrang.
 
 **Timeline** öffnest du über den ausgegebenen Link zu `timeline.html`.
 Die Datei enthält die Bilder und vollständigen Kurven der vier Sollmomente,

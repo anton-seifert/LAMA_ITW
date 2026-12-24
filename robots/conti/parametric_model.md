@@ -7,6 +7,9 @@ description from the repository root:
 python -m robots.conti.model_generator \
   --parameters robots/conti/segment_parameters.json \
   --output assets/continuum_parametric.xml
+if [ "${XDG_SESSION_TYPE:-}" = wayland ] && [ -n "${DISPLAY:-}" ]; then
+    export PYGLFW_LIBRARY_VARIANT="${PYGLFW_LIBRARY_VARIANT:-x11}"
+fi
 python -m mujoco.viewer --mjcf=assets/continuum_parametric.xml
 ```
 

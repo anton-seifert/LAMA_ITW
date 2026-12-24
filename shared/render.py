@@ -1,3 +1,7 @@
+if __name__ == "__main__":
+    from shared.viewer import prefer_x11
+    prefer_x11()
+
 from pathlib import Path
 from shared.models import model_paths, output_path
 from stable_baselines3 import PPO, TD3, DDPG, SAC 

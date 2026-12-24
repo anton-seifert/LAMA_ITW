@@ -32,6 +32,9 @@ Use runtime.make_envs for train, validation, evaluation and replay. Only
 training updates normalization. Load saved checkpoints with matching config,
 XML and statistics. New pairs include checksums. Legacy snapshots retain
 their physics, observation layout, reset and action conventions.
+Keep GUI changes isolated from the policy. The native replay viewer receives
+a one-way copy of the running physics state. Configure GLFW before importing
+MuJoCo in the viewer CLIs.
 Baseline inputs are 12 motor values, 6 local TCP IMU channels, and world
 target XYZ. The dual-IMU experiment requires a second instrumented XML site.
 

@@ -6,6 +6,10 @@ import hashlib
 import json
 from pathlib import Path
 
+if __name__ == "__main__":
+    from shared.viewer import prefer_x11
+    prefer_x11()
+
 import numpy as np
 
 from robots.conti.settings import get_config

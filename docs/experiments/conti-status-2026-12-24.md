@@ -24,7 +24,8 @@ gepusht. Der Branch baut auf `codex/parametric-continuum` auf. `main` blieb unve
 - **288/288 Starts** im nominalen und im Spring-Modell eingeschwungen. Größte Drift in den folgenden 100 ms bei konstantem Moment **0,757 mm**.
 - **1.000/1.000 Start- und Zielzustände** der neuen 500 Fälle reproduziert, maximale Drift **0,706 mm**. Die alte Suite bleibt für ältere Runs erhalten. Nur 107 ihrer 500 gespeicherten Ziele ließen sich mit denselben Momenten im korrigierten Modell auf 5 cm genau reproduzieren.
 - **Kein Policy-Score auf den 500 Fällen.** Der Abschlusstest bleibt bis zum fertigen Training reserviert. 316 Ziele liegen außerhalb des geometrischen Trainingsbereichs. Der Bericht weist die Teilgruppen separat aus. [Messwerte und Grenzen](conti-static-reset.md)
-- **Replay von Fall 7** mit 305 Actions plus Reset-Pose geprüft. Alle 306 gespeicherten Zustände ergaben erneut dieselben TCP-Positionen und Motorbefehle. HTML auf Desktop- und Mobilansicht, MP4 mit EGL und W&B offline geprüft. Der Online-Upload wurde nur mit einem Testdouble geprüft.
+- **Replay von Fall 7** mit 305 Actions plus Reset-Pose geprüft. Alle 306 gespeicherten Zustände ergaben erneut dieselben TCP-Positionen und Motorbefehle. HTML auf Desktop- und Mobilansicht, MP4 mit EGL und der native Viewer mit X11 liefen durch. Die direkte Wayland-Ausgabe ist auf diesem Rechner abgestürzt. Die Replay-Befehle wählen hier automatisch X11.
+- **W&B** lokal im Offline-Modus geprüft. Die Upload-Bestätigung im Online-Modus wurde mit einem Testdouble geprüft.
 
 ## Offene Punkte
 
