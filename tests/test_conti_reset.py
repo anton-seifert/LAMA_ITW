@@ -6,7 +6,7 @@ from unittest.mock import patch
 import mujoco
 import numpy as np
 
-from robots.conti.config import get_config
+from robots.conti.config_baseline import get_config
 from robots.conti.env import ResetError, RobotWorldEnv
 from robots.conti.test_set import settled_pose
 

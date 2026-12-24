@@ -78,7 +78,7 @@ class ModuleBendingTests(unittest.TestCase):
         self.assertEqual(ModuleBending(incomplete, 45, 0).measure(mujoco.MjData(incomplete))[0].size, 0)
 
     def test_environment_records_one_penalty_per_step(self):
-        from robots.conti.config import get_config
+        from robots.conti.config_baseline import get_config
         from robots.conti.env import RobotWorldEnv
         env = RobotWorldEnv(dict(get_config(), bending_limit_deg=0, bending_reward_weight=2))
         self.addCleanup(env.close)

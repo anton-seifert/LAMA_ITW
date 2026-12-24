@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from robots.conti.config import get_config
+from robots.conti.config_baseline import get_config
 from robots.conti.env import ResetError
 from robots.conti.runtime import episode, make_envs, snapshot_xml
 from robots.conti.testing import evaluate_case, passed, select_cases, summarize

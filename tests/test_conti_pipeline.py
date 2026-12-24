@@ -10,7 +10,7 @@ import numpy as np
 from stable_baselines3.common.env_checker import check_env
 from stable_baselines3.common.vec_env import DummyVecEnv
 
-from robots.conti.config import get_config
+from robots.conti.config_baseline import get_config
 from robots.conti.env import RobotWorldEnv
 from robots.conti.test_set import generate_cases, load_cases
 from robots.conti.testing import test as evaluate, wilson_interval

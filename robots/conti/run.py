@@ -12,7 +12,7 @@ if __package__ in (None, ""):
     # Direct execution puts robots/conti, rather than the repository root, on sys.path.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from robots.conti.config import get_config
+from robots.conti.settings import get_config
 from robots.conti.train import train
 from robots.conti.testing import test
 from robots.conti.test_set import load_cases

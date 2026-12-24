@@ -7,7 +7,7 @@ import unittest
 import mujoco
 import numpy as np
 
-from robots.conti.config import get_config
+from robots.conti.config_baseline import get_config
 from robots.conti.env import RobotWorldEnv
 from robots.conti.observations import ObservationLayout
 from shared.paths import project_path

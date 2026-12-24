@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from robots.conti.config import get_config
+from robots.conti.config_baseline import get_config
 from robots.conti.diagnostics import cli, generate_diagnostics
 from robots.conti.env import RobotWorldEnv
 from robots.conti.test_set import physics_signature

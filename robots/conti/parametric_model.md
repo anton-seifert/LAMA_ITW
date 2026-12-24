@@ -158,7 +158,7 @@ loading/release. No RL training is necessary for these mechanical checks.
 To opt into this model for a new experiment:
 
 ```python
-from robots.conti.config import get_config
+from robots.conti.settings import get_config
 
 config = get_config()
 config["robot_model_path"] = "assets/continuum_parametric.xml"

@@ -36,3 +36,6 @@ render_infos/
 
 check_amd.py
 /logs/conti/
+
+# Local Conti experiments. Keep the template and reference baseline tracked.
+/robots/conti/config.py

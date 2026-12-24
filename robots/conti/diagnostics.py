@@ -8,7 +8,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-from robots.conti.config import get_config
+from robots.conti.settings import get_config
 from robots.conti.env import RobotWorldEnv
 from robots.conti.test_set import physics_signature, settled_pose
 

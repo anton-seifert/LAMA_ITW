@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import mujoco
 
-from robots.conti.config import get_config
+from robots.conti.settings import get_config
 from robots.conti.env import RobotWorldEnv, ResetError
 from shared.paths import project_path
 

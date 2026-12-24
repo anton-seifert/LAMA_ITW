@@ -35,6 +35,9 @@ def working_directory(path):
 
 
 def robot_config(robot):
+    if robot == "conti":
+        from robots.conti.config_baseline import get_config
+        return get_config()
     return copy.deepcopy(importlib.import_module(f"robots.{robot}.config").Settings)
 
 
@@ -178,9 +181,9 @@ class RobotLayoutTests(unittest.TestCase):
                     self.assertFalse((Path(directory) / "models").exists())
 
     def test_conti_default_configs_are_independent(self):
-        from robots.conti.config import get_config, Settings
+        from robots.conti.config_baseline import get_config, Settings
 
-        with patch("robots.conti.config.time.strftime", return_value="fresh-run"):
+        with patch("robots.conti.config_baseline.time.strftime", return_value="fresh-run"):
             config = get_config()
         config["model_kwargs_PPO"]["policy_kwargs"]["net_arch"].append(1)
         self.assertEqual(config["timestamp"], "fresh-run")

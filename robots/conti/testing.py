@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from robots.conti.config import get_config
+from robots.conti.settings import get_config
 from robots.conti.env import ResetError
 from robots.conti.runtime import episode, load_checkpoint_config, open_policy
 from robots.conti.test_set import load_cases, suite_path

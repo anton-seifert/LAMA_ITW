@@ -19,7 +19,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
 import wandb
 from wandb.integration.sb3 import WandbCallback
 
-from robots.conti.config import get_config
+from robots.conti.settings import get_config
 from robots.conti.env import RobotWorldEnv
 from shared.utils import AutoSaveVecNormalize
 from shared.models import model_paths, output_path

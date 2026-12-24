@@ -198,7 +198,7 @@ if __name__ == "__main__":
     if args.robot != "conti" and args.speed != 1.:
         parser.error("--speed is available for Conti only.")
     if args.robot == "conti":
-        from robots.conti.config import get_config
+        from robots.conti.settings import get_config
         config = get_config()
     else:
         config = importlib.import_module(f"robots.{args.robot}.config").Settings

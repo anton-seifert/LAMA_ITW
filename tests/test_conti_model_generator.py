@@ -139,7 +139,7 @@ class ParametricModelTests(unittest.TestCase):
         np.testing.assert_allclose(endpoint, 0.09 * direction, atol=1e-12)
 
     def test_existing_environment_contract(self):
-        from robots.conti.config import get_config
+        from robots.conti.config_baseline import get_config
         from robots.conti.env import RobotWorldEnv
 
         config = get_config()
