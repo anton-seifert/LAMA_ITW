@@ -30,7 +30,7 @@ For a guided return to the continuum work, start with [the continuum guide](robo
 robots/
     dof2/       config.py, env.py, train.py, run.py
     dof3/       config.py, env.py, train.py, run.py, testing.py, test_set.py, tune.py
-    conti/      config.py, env.py, train.py, run.py, testing.py, test_set.py, test_cases.json
+    conti/      settings.py, config_template.py, config_baseline.py, env.py, runtime.py, run.py
 shared/
     render.py   rendering for all three robots
     utils.py    normalization callback, evaluation metrics, reward plotting
@@ -41,11 +41,11 @@ Media&Models/   archived trained models, their configs/normalization, and videos
 tests/         package and pipeline smoke tests
 ```
 
-Each robot has a tracked `config.py` containing `Settings`. Adjust this file for
-your machine and experiment, or pass a configuration dictionary to its `main`
-or `train` function. The configs contain algorithm hyperparameters, reward
-weights, environment settings, and a run timestamp. The 3DOF config also defines
-separate target-angle ranges for training and evaluation.
+The rigid arms use a tracked `config.py`. For Conti, run
+`python -m robots.conti.settings` to initialize a local, ignored `config.py`
+from the template. Back it up before switching to or from older branches that
+track the same file. See [Conti quickstart](robots/conti/README.md) for the
+versioned baseline, simulation limits and a short offline smoke run.
 
 The old `envs/`, `train/`, `testing/`, and `configurations/` modules have moved into
 these packages. For example, `envs.DOF3_env` is now `robots.dof3.env`, and
@@ -69,9 +69,8 @@ runner to skip evaluation, or use
 
 Training creates vectorized environments, saves the best model together with
 its `VecNormalize` statistics, and uses evaluation callbacks and early stopping.
-Continuum outputs live under `robots/conti/<CATEGORY>/<ALGO>/<TIMESTAMP>/`,
-including models, monitor logs, TensorBoard, W&B, evaluation reports, videos,
-and rendering plots. These paths are independent of the working directory.
+Continuum outputs live under `logs/conti/<TIMESTAMP>/`. The `checkpoint/`,
+`tracking/` and `results/` folders stay together regardless of working directory.
 The rigid-arm pipelines retain their existing root output paths.
 XML asset paths are resolved relative to the repository even when the process
 starts elsewhere.
@@ -100,10 +99,11 @@ An explicit policy ZIP loads `vec_normalize.pkl` from the same directory. A
 timestamp resolves both files under
 `models/<ALGO>_training/best_models/best_model_<TIMESTAMP>/`. Model directories
 no longer need to be recreated just to render an archived policy.
-Continuum timestamps instead resolve to `robots/conti/models/<ALGO>/<TIMESTAMP>/`.
+Continuum timestamps resolve to `logs/conti/<TIMESTAMP>/checkpoint/`
+with a fallback to `robots/conti/models/<ALGO>/<TIMESTAMP>/` for older runs.
 
-The continuum renderer loads the checkpoint's saved `config.pkl` and `robot.xml`
-when present. Other command-line rendering uses the robot's current config. For reproduction of
+The continuum renderer requires the saved `config.pkl`, `robot.xml` and
+`vec_normalize.pkl`. Other command-line rendering uses the robot's current config. For reproduction of
 an archived experiment, load its adjacent configuration snapshot explicitly:
 
 ```python

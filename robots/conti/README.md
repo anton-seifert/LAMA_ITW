@@ -1,187 +1,231 @@
-# Continuum robot: start here
+# Conti starten
 
-Read `config.py` for the experiment settings, then `env.py` for the task.
-`train.py` connects the environment to Stable-Baselines3, and `run.py` is the
-small entry point. Shared checkpoint rendering is in `shared/render.py`.
+Alle Befehle ab Repo-Root. Für eine neue Installation zuerst das
+[Setup mit Python 3.12](../../README.md#setup) ausführen.
 
-From the repository root, with the dependencies installed:
+## Training mit W&B und Abschlusstest
 
 ```bash
+source .venv/bin/activate
+python -m robots.conti.settings
+wandb login
+python -m robots.conti.run
+```
+
+`settings` legt beim ersten Aufruf die lokale `robots/conti/config.py` an.
+Vor dem Training Worker und Budget prüfen. Der Standard ist PPO mit **26 Workern
+und 500.000 Transitions pro Worker**. Die Ausgabe `Run <timestamp> → <Pfad>`
+nennt den Run-Ordner. Nach dem Training lädt der Runner den besten Checkpoint
+und wertet die 500 festen Fälle aus.
+
+Für einen **kurzen Funktionstest** mit 24 Transitions, zwei Workern, zwei
+Validierungen und Checkpoint-Reload genügt folgender Befehl. Er nutzt die
+versionierte Baseline, deaktiviert W&B und überspringt die 500 Fälle.
+
+```bash
+python -m robots.conti.run --smoke
+```
+
+Weitere Startvarianten, jeweils einzeln ausführen.
+
+```bash
+# Training und Abschlusstest ohne W&B
 WANDB_MODE=disabled python -m robots.conti.run
-python -m robots.conti.testing --timestamp YOUR_RUN_TIMESTAMP
-python -m shared.render conti --timestamp YOUR_RUN_TIMESTAMP
+
+# Training und Abschlusstest mit lokalem W&B-Log
+WANDB_MODE=offline python -m robots.conti.run
+
+# Nur trainieren und validieren, z. B. für die Modellauswahl
+python -m robots.conti.train
 ```
 
-The first command trains, then evaluates the saved checkpoint on 500 fixed cases.
-Use `python -m robots.conti.train` or `python -m robots.conti.run --skip-test`
-for training only. This is not a quick smoke test.
-Defaults use 26 training workers and 500,000 transitions per worker. Adjust
-`PC`, `timesteps_per_env`, and the PPO rollout size before a small experiment.
-Use `python -m unittest discover -s tests -v` for the existing short checks.
+`python -m robots.conti.run --skip-test` entspricht dem Trainingsbefehl.
+Online legt der Runner vor `model.learn()` das Artifact `conti-robot` an
+und wartet auf die Bestätigung. Es enthält effektive XML, Modellparameter,
+Config und Manifest. Lokal liegen diese Dateien bereits vor dem Lernen im
+Checkpoint-Ordner.
 
-For an experiment configured in Python:
+## Einen Run ansehen
 
-```python
-from robots.conti.config import get_config
-from robots.conti.run import main
+Den Zeitstempel einmal aus der Konsolenausgabe kopieren. Für den Smoke-Test
+gehört das Suffix `-smoke` dazu. Die folgenden Beispiele verwenden Bash.
 
-config = get_config()
-config["model_kwargs_PPO"]["learning_rate"] = 1e-4
-main(config)
+```bash
+read -rp 'Run-Zeitstempel eingeben: ' RUN
+
+# Zufälliger Start mit der gespeicherten Policy im MuJoCo-Viewer
+python -m shared.render conti --timestamp "$RUN" --speed 0.25
+
+# Eine Episode mit vollständigen Kurven und Zeitcursor exportieren
+python -m shared.render conti --timestamp "$RUN" --mode timeline
+
+# MP4 in Viertelgeschwindigkeit speichern
+python -m shared.render conti --timestamp "$RUN" --mode video --speed 0.25
+
+# Nur die nominale XML im Viewer öffnen, ohne Policy und ohne Training
+python -m mujoco.viewer --mjcf=assets/continuums_robot.xml
 ```
 
-`get_config()` copies nested settings and creates a fresh run timestamp. Explicit
-configuration dictionaries keep the timestamp you provide. `Settings` and its
-flat key names remain available for older callers and experiment snapshots.
+`--speed` ändert nur die Wiedergabe. Die Simulation behält ihren Control Step.
+Für den Export auf Linux ohne Display funktioniert bei verfügbarem EGL z. B.
+`MUJOCO_GL=egl python -m shared.render conti --timestamp "$RUN" --mode timeline`.
 
-## Environment flow
+**Timeline** öffnest du über den ausgegebenen Link zu `timeline.html`.
+Die Datei enthält die Bilder und vollständigen Kurven der vier Sollmomente,
+ihrer Änderungen und des TCP-Zielabstands. In eine Kurve klicken oder den
+Cursor ziehen. Leertaste startet und pausiert, ← und → wechseln den Schritt.
+Der Peak-Button springt zur größten absoluten Drehmomentänderung. Schritt 0 ist
+die eingeschwungene Startpose. Beim Spulen läuft keine neue Simulation.
+`trajectory.npz` enthält die Messwerte und MuJoCo-Zustände ab Reset.
 
-`reset()` clears MuJoCo state, samples actuator controls, settles the robot, and
-samples a target. `_settle_robot()` is shared by random starts and replay starts.
-A reset advances physics while finding the initial pose; episode step counting
-begins afterward.
+## Einzelne Fälle prüfen
 
-`step()` applies one action, advances ten physics substeps, updates goal/progress
-counters, and calculates the reward. Rendering is optional. Both continuum XMLs
-use a 0.001-second timestep and `implicitfast`; the control period remains
-0.01 seconds. The old 0.01-second physics step was unstable at full torque. 500 control steps
-represent 5 seconds, excluding reset settling.
+Für Entwicklung und Fehlersuche gibt es **20 separate Diagnosefälle** für
+Nominal- und Spring-Modell. Die Diagnose-JSON wird aus der lokalen Modell-Config
+erstellt. Sie muss zur Physik des Checkpoints passen.
 
-Observations keep the existing ordering and dtypes:
+```bash
+DIAG="$(mktemp -d)/conti-diagnostics.json"
+python -m robots.conti.diagnostics --output "$DIAG"
 
-| Key | Default shape / dtype | Contents |
-| --- | --- | --- |
-| `agent` | 16 / float32 | Four actuator lengths, four actuator velocities, four actuator forces, four previous actions, in that order |
-| `sensors` | 6 / float32 | TCP accelerometer XYZ, then gyro XYZ, in XML order |
-| `target` | 3 / float64 | Target XYZ in world coordinates, metres |
+# Bericht für genau Fall 7, Lastwechsel von +X nach −X
+python -m robots.conti.testing --timestamp "$RUN" --cases "$DIAG" --case-id 7
 
-With the pulley transmission, actuator length is signed motor-side radians
-(`-tendon_length / radius`), velocity is radians/second, and actuator force is
-ideal motor torque in N·m. These are simulated quantities, not calibrated
-motor encoders or measured torque. Accelerometer values
-are in metres/second² and gyro values in radians/second, in the TCP site's local
-axes. Observations are read after the physics step, with that step's action as
-the action history for the next policy decision. TCP position is simulator
-truth used in rewards and diagnostics; it is not an actor observation.
+# Genau denselben Fall als interaktive Timeline ausgeben
+python -m robots.conti.testing --timestamp "$RUN" --cases "$DIAG" --replay-case 7 --mode timeline --speed 0.25
 
-Actions have four components in `[-1, 1]`. Controls are
-`clip(action, 0, 1) * max_motor_torque_nm`: -1 and 0 release, +1 pulls at 4.6 N·m.
-The 1 cm pulley radius gives `gear = -1 / 0.01 = -100`, so maximum ideal tendon
-tension is `4.6 / 0.01 = 460 N`. The negative sign makes positive torque shorten
-the tendon. This is a transmission scale in inverse metres, not a 100:1 gearbox.
-Both XML variants enforce motor control and force limits of `[0, 4.6]`.
-`max_motor_torque_nm` and `pulley_radius_m` override those defaults in the environment.
-See the [MuJoCo transmission reference](https://mujoco.readthedocs.io/en/3.4.0/XMLreference.html#actuator-general-gear).
-
-This changes physics and observation units; retrain continuum policies.
-The model assumes an ideal pulley without motor speed limits, efficiency losses,
-or spool inertia. Random starts use up to 25% of maximum torque per motor.
-
-Reward keys are also preserved for compatibility. `energy`/`energy_reward`
-refer to squared action changes, and `singularity_reward` penalizes squared
-generalized velocity. `floor_distance` measures TCP clearance only.
-
-Explicit starts currently use the persistent replay interface:
-
-```python
-env.set_reset_options({"start_torque": [1, 1, 1, 1], "target_pos": [0.3, 0.0, 0.3]})
-env.reset(seed=42)
-env.set_reset_options(None)  # Return to random starts.
+# Alle Diagnosefälle auswerten
+python -m robots.conti.testing --timestamp "$RUN" --cases "$DIAG"
 ```
 
-`start_torque` now contains ideal motor torques in N·m. `reset(options=...)`
-also accepts these values for one reset, overriding persistent replay defaults.
-Inputs are validated. Every reset clears diagnostics and rewards; returned
-info dictionaries are independent snapshots, including terminal info.
+`--case-id 42` wählt ID 42 in einer Suite, die diese ID enthält.
+`--limit 1` wertet den ersten Listeneintrag aus. `--replay-case 42` zeigt
+ausschließlich Fall 42 und erstellt einen Replay-Ordner. Ohne `--mode`
+öffnet sich der Viewer. Diagnosefall 20 liegt außerhalb der Reichweite und
+zählt separat als Negativtest.
 
-## Training and outputs
+## Abschlusstest und W&B
 
-The training flow is: validate the environment → create evaluation/training
-workers → build callbacks and the PPO/SAC model → learn → upload artifacts →
-close resources. Cleanup also runs if validation or training fails.
+```bash
+# Abschlusstest für einen gespeicherten Run wiederholen
+python -m robots.conti.testing --timestamp "$RUN"
 
-Training environments use the configured seed; evaluation environments use
-`1111`. The algorithm uses the configured `seed` unless its hyperparameters override it.
-`eval_freq` counts vector steps, so total transitions between evaluations are
-`eval_freq * training_workers`. `n_eval_episodes` is the total across evaluation
-workers. Normalization is frozen during evaluation and synchronized by the
-SB3 evaluation callback. Early stopping remains 20 evaluations without
-improvement, after at least 5 evaluations.
+# Alternativ mit direktem Pfad, auch ohne lokale Experiment-Config
+python -m robots.conti.testing --model "logs/conti/$RUN/checkpoint/best_model.zip"
+```
 
-All new continuum outputs resolve from the repository, independently of cwd:
+Nur `robots.conti.run` schreibt den Abschlusstest direkt in die W&B-Summary
+des laufenden Trainings. Ein separater Aufruf von `testing` schreibt lokale
+Berichte. Nur vertrauenswürdige Checkpoints laden.
+
+| Metrik | Bedeutung |
+| --- | --- |
+| `validation/success_rate` | 20 Episoden insgesamt alle 15.000 Vector Steps, bei 26 Workern alle 390.000 Transitions |
+| `test/success_rate` | Anteil erfolgreicher Fälle am vollständigen 500er-Test, inklusive fehlgeschlagener Resets im Nenner |
+| `test/cases`, `test/successes`, `test/suite_version`, `test/suite_sha256` | Stichprobe, Erfolge und Identität des Testsatzes |
+| `partial_test/*` | Teiltests und Diagnosen, getrennt vom vollständigen Ergebnis |
+
+SB3 wählt den Checkpoint nach dem mittleren Return der Validierung aus.
+Nur Training aktualisiert `VecNormalize`. Evaluation und Replay verwenden
+eingefrorene Statistiken, dieselbe XML und die gespeicherte Config. Neue
+Checkpoints prüfen alle vier Dateien gemeinsam. Fehlt vor Trainingsende
+eine Validierung, wird der letzte Stand gespeichert.
+
+**Die 500 Fälle bleiben dem Abschlusstest vorbehalten.** Im neuen
+`test_cases_v2.json` entsprechen 130 Paare der Trainingsgeometrie, 54 haben
+einen kürzeren Weg und 316 Ziele liegen außerhalb des Trainingssektors.
+Die Aufteilung steht in `sampling_groups` und in W&B unter `test/<Gruppe>/`.
+`target_generation_torque` dient der Rekonstruktion des Ziels und ist kein
+Policy-Input. Details stehen im [Reset- und Benchmark-Bericht](../../docs/experiments/conti-static-reset.md).
+
+Für andere Physik erst die Start- und Zielverteilung prüfen. Dann eine eigene
+Suite unter neuem Namen erzeugen. Die Generierung bricht ab, wenn Winkelbereiche
+mit dem gewählten Modell und Betriebsbereich nicht erreichbar sind.
+
+```bash
+CASES="$(mktemp -d)/conti-cases.json"
+python -m robots.conti.test_set --output "$CASES" --workers 4 --count 500 --seed 20261225
+python -m robots.conti.run --cases "$CASES"
+```
+
+## Dateien und Config
 
 ```text
-robots/conti/
-  models/PPO/<TIMESTAMP>/         best_model.zip, vec_normalize.pkl,
-                                 config.pkl, config.json, robot.xml, manifest.json
-  monitor_logs/PPO/<TIMESTAMP>/   train/ and check/
-  tensorboard/PPO/<TIMESTAMP>/
-  wandb/PPO/<TIMESTAMP>/
-  evaluations/PPO/<TIMESTAMP>/    validation/ and test-<UTC timestamp>/
-  videos/PPO/<TIMESTAMP>/
-  render_infos/PPO/<TIMESTAMP>/
+logs/conti/<timestamp>/
+├── results/
+│   ├── test-<UTC>/     summary.json, episodes.csv, cases.json, failures.json
+│   └── replay-<UTC>/   render_plot.png, optional replay.mp4 oder timeline.html + trajectory.npz
+├── checkpoint/         best_model.zip, vec_normalize.pkl, robot.xml, config.pkl, config.json,
+│                       parameters.json, manifest.json, checksums.json
+└── tracking/           tensorboard/, monitor_logs/, validation/, ggf. wandb/
 ```
 
-SAC uses equivalent `SAC` folders. `output_root` can redirect these outputs.
-Existing output folders are preserved. Reusing an existing checkpoint timestamp
-fails instead of overwriting it. A budget shorter than the first validation
-callback saves the final policy and normalization as the checkpoint pair.
-The manifest records dependency versions, seeds, code revision and dirty-tree
-status; it does not archive uncommitted source changes. W&B can be disabled or
-put in offline mode through `WANDB_MODE`.
+Zum Vergleichen zuerst `summary.json` öffnen. `episodes.csv` enthält Fehler,
+Haltezeiten, Kollisionen, Einschwingzeit und den größten Drehmomentsprung
+mit Schrittindex. `failures.json` lässt sich mit `--cases` erneut laden,
+wenn es fehlgeschlagene Fälle gibt. Alte vollständige Runs unter
+`robots/conti/models/<ALGO>/<timestamp>/` bleiben erreichbar. Für alte
+SAC-Runs bei `testing` ggf. `--algo SAC` oder direkt `--model` verwenden.
 
-## Fixed 500-case evaluation
+- `config_template.py` ist die versionierte Vorlage. `config.py` bleibt lokal.
+  Vor dem Wechsel zu oder von älteren Branches mit getrackter `config.py`
+  eine Kopie außerhalb des Repos sichern. Fehlende Keys manuell übernehmen.
+- `config_baseline.py` enthält die gemeinsame Referenz. Tests und `--smoke`
+  verwenden sie unabhängig von lokalen Änderungen.
+- `n_train_envs` überschreibt bei Bedarf das `PC`-Preset. Für vier Worker
+  z. B. `"n_train_envs": 4,` in die lokalen `Settings` eintragen. Das
+  Gesamtbudget ist `timesteps_per_env × n_train_envs`. PPO beendet den Rollout.
 
-`test_cases.json` contains 500 fixed start-torque/target pairs from seed 20260911.
-Targets are TCP poses reached in simulation inside the training spherical sector
-(radius 0.2–0.55 m, polar angle 0.07–π/2). Goal-generation torques use log-spaced
-effort to cover less folded poses. Starts use the training reset torque range.
-The suite excludes colliding or unstable samples and starts already near the goal.
-An observed target pose does not prove static hold feasibility or a collision-free
-path from every start. This benchmark samples a reachable subset, with a different
-target density from training; it is not a complete workspace/reachability test.
+## Modell und Policy
+
+Das Training verwendet standardmäßig `assets/continuums_robot.xml` mit sechs
+Kugelgelenken (`nq=24`, `nv=18`, `nu=4`). Die Spring-Variante ergänzt axiale
+Slides. Beide verwenden 1 ms Physikschritt, zehn Substeps pro Action, maximal
+500 Actions bzw. 5 s pro Episode. Das [parametrische Modell](parametric_model.md)
+mit fünf kompressiblen Modulen ist separat wählbar und rechnet mit 5 µs.
+
+**Reset.** Konstante Startmomente bis 0,075 N·m je Motor. Während 100 ms
+müssen TCP-Geschwindigkeit, Winkelgeschwindigkeiten und ggf. axiale
+Geschwindigkeiten unter 4 mm/s, 0,05 rad/s und 1 mm/s bleiben. Timeout nach
+7 s, maximal acht Versuche bei zufälligen Starts. Feste Fälle werden einmal
+versucht. Die Episode beginnt danach. Training sampelt Ziele im Kugelsektor
+mit Radius 0,20–0,55 m, Polarwinkel 0,07–π/2 und Startabstand über 0,50 m.
+Erreichbarkeit ist damit nicht garantiert.
+
+**Action.** Vier Motoren in Reihenfolge +X, +Y, −X, −Y. Die Actions −1, 0,
++1 ergeben linear 0, 0,05 und 0,1 N·m. Das vorläufige Betriebslimit ist
+von der 4,6-N·m-Aktuatorgrenze getrennt. Bei 10 mm Rollenradius und
+`gear=-100` entsprechen 0,1 N·m einem idealen Seilzug von 10 N.
+
+**Observation.** Die 21 Eingänge der Baseline werden nach dem letzten
+Physikschritt ausgelesen. Beim Reset enthält die History bereits die
+angelegten Startmomente.
+
+| Key | Datentyp | Reihenfolge und Einheit |
+| --- | --- | --- |
+| `agent` | 12 × float32 | 4 vorzeichenbehaftete Rollenwinkel relativ zu Home (rad), 4 Winkelgeschwindigkeiten (rad/s), 4 zuletzt angelegte Sollmomente (N·m) |
+| `sensors` | 6 × float32 | TCP-IMU im lokalen Frame, Accelerometer XYZ (m/s²), Gyro XYZ (rad/s) |
+| `target` | 3 × float64 | Ziel-XYZ im Weltkoordinatensystem (m) |
+
+Home ist die gerade XML-Referenz oder `home_angles_rad`. `dual_imu`
+benötigt einen zweiten Messpunkt in der XML mit Accelerometer und Gyro und liefert 27
+Inputs. TCP-Istposition, Seilspannung, Istmoment und Magnetometer bleiben
+außerhalb der Baseline. Für das neue Action Mapping und die neuen Inputs
+müssen Policies neu trainiert werden. Alte Checkpoints behalten die frühere
+Belegung.
+
+**Erfolg.** Der TCP bleibt ohne Bodenkollision für 50 volle Intervalle
+(0,5 s, 51 Messpunkte) unter 5 cm Zielfehler. Bodenkollision beendet die
+Episode als Fehlschlag. Nach 200 Schritten ohne Fortschritt außerhalb des
+Zielradius oder am Zeitlimit wird abgebrochen. Der Biegeterm bestraft
+pro Modul nur den Überschuss über 45° quadratisch in rad². Das
+parametrische Modell hat dort keinen Anschlag. Nominal- und Spring-Modell
+behalten ihre bisherigen Kugelgelenkgrenzen. Der historische Key `energy`
+misst die Summe quadrierter Action-Änderungen.
 
 ```bash
-python -m robots.conti.testing --timestamp YOUR_RUN_TIMESTAMP
-python -m robots.conti.testing --algo SAC --timestamp YOUR_RUN_TIMESTAMP
-python -m robots.conti.testing --model robots/conti/models/PPO/YOUR_RUN_TIMESTAMP/best_model.zip --limit 5
-python -m robots.conti.testing --timestamp YOUR_RUN_TIMESTAMP --replay-case 42
-python -m robots.conti.test_set --output /tmp/new-conti-cases.json --count 500 --seed 20260912
+python -m unittest discover -s tests -v
 ```
 
-Evaluation loads the checkpoint's saved settings and XML, requires its matching
-normalization, freezes statistics, and runs deterministic actions. Load only
-trusted checkpoint files. The benchmark's physics fingerprint must match; use
-a separate suite when changing physics. Training and validation never use these cases.
-
-Each report saves `episodes.csv`, `summary.json`, `cases.json`, and `failures.json`.
-Metrics include success, floor collision, raw return, final/mean/RMS target error,
-first entry, longest uninterrupted hold, mean squared motor torque (N²·m², not
-energy), action changes, timeout and stalled episodes. Success requires the
-configured target hold and no floor collision. The existing hold boundary is
-`duration_in_target` elapsed control intervals after first entry (51 in-range
-observations for the default 50 intervals).
-
-500 fixed cases are useful for repeatable policy comparisons: at a 50% success
-rate the reported 95% Wilson interval is approximately ±4.4 percentage points,
-under a binomial sampling interpretation. Compare several training seeds and keep
-this set out of tuning/checkpoint selection. Repeated optimization against it
-turns it into validation; reserve a fresh final set for the final comparison.
-The suite is a simulation benchmark, not a hardware qualification test.
-
-## XML assets
-
-- `assets/continuum_parametric.xml`: generated five-segment model with distributed bending and compression. Edit `segment_parameters.json` and run `python -m robots.conti.model_generator --parameters robots/conti/segment_parameters.json --output assets/continuum_parametric.xml`. See [the parameter and calibration guide](parametric_model.md) for units, numerical extension limits, and validation. This model is opt-in and uses a 10 µs physics timestep.
-- `assets/continuums_robot.xml`: nominal six-ball-joint, four-tendon robot used by the default config. `nq=24`, `nv=18`, `nu=4`.
-- `assets/continuums_robot_spring.xml`: experimental variant with additional axial slide joints for compression. It is not selected by default.
-- `assets/joint_feder_test.xml`: isolated sliding-joint spring experiment, not a complete training environment.
-
-Geometry and sensor ordering are preserved. Both variants now use the pulley
-transmission, torque limits and smaller physics timestep. The shared renderer
-supports both variants and loads saved continuum configuration/XML snapshots.
-
-## Behavior follow-ups
-
-- Training still samples geometric targets without proving reachability; rejection sampling is now bounded.
-- Calibrate actuator and sensor behavior before hardware transfer, including sustainable versus peak torque.
-- Add held-out robustness distributions (payload, friction, noise and delay) alongside this nominal benchmark.
+[Versuchsideen](../../docs/research/backlog.md) ·
+[Biegung und axiale Lasttests](../../docs/decisions/conti-bending.md)
