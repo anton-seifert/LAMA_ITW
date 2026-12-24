@@ -12,7 +12,8 @@ from robots.conti.config import get_config
 from robots.conti.env import RobotWorldEnv, ResetError
 from shared.paths import project_path
 
-DEFAULT_CASES = Path(__file__).with_name("test_cases.json")
+LEGACY_CASES = Path(__file__).with_name("test_cases.json")
+DEFAULT_CASES = Path(__file__).with_name("test_cases_v2.json")
 
 
 def settled_pose(env, torque, seed):
@@ -30,65 +31,94 @@ def settled_pose(env, torque, seed):
 
 
 def physics_signature(config):
-    return {
+    signature = {
         "xml_sha256": config.get("source_xml_sha256") or hashlib.sha256(
             project_path(config["robot_model_path"]).read_bytes()).hexdigest(),
         "max_motor_torque_nm": config["max_motor_torque_nm"],
         "pulley_radius_m": config["pulley_radius_m"],
         "control_timestep_s": config["control_timestep_s"],
     }
+    if not config.get("legacy_checkpoint"):
+        signature.update({key: config[key] for key in
+                          ("max_control_torque_nm", "reset_torque_fraction", "settling_timeout_s",
+                           "settling_window_s", "settling_tcp_m_s", "settling_angular_rad_s",
+                           "settling_axial_m_s")})
+    return signature
 
 
-def generate_cases(config, count=500, seed=20260911):
-    """Sample starts and targets reached by the simulator under bounded torques.
-
-    These targets are observed poses, not a guarantee of static equilibrium or
-    a collision-free transition from every paired start. No policy is used.
-    """
-    if count < 1:
-        raise ValueError("count must be positive")
+def _generate_case(job):
+    """One deterministic stream per ID makes results independent of worker count."""
+    config, case_id, seed = job
     rng = np.random.default_rng(seed)
-    cases = []
     env = RobotWorldEnv(config)
     try:
-        for attempt in range(count * 100):
-            start = rng.uniform(0, config["max_motor_torque_nm"] * config["reset_torque_fraction"], env.model.nu)
-            # Log-spaced effort avoids concentrating goals in tightly folded poses.
-            goal = (rng.uniform(0, 1, env.model.nu) * config["max_motor_torque_nm"]
-                    * np.exp(rng.uniform(np.log(0.005), 0)))
-            poses = []
-            valid = True
-            for torque in (start, goal):
-                env.reset(seed=seed + attempt, options={"start_torque": torque, "target_pos": [0, 0, 0.5]})
-                poses.append(env.data.site_xpos[env.tcp_id].copy())
-                valid &= not env.check_floor_collision() and np.isfinite(env.data.qpos).all()
-                valid &= not env.data.warning.number.any()
-            radius = np.linalg.norm(poses[1])
-            theta = np.arccos(np.clip(poses[1][2] / max(radius, 1e-12), -1, 1))
-            in_training_sector = 0.2 <= radius <= 0.55 and 0.07 <= theta <= np.pi / 2
-            if (not valid or not in_training_sector
-                    or np.linalg.norm(poses[0] - poses[1]) <= 2 * config["goal_distance"]):
+        # Draw across five elevation bands and all four azimuth quadrants.
+        # The four guides run in +X, +Y, -X, -Y order. Check the actual pose below.
+        band, quadrant = case_id % 5, (case_id // 5) % 4
+        low, high = 18 * band, 18 * (band + 1)
+        limit = config["max_control_torque_nm"]
+        for _ in range(100):
+            phi = rng.uniform(0, np.pi / 2)
+            pull = rng.uniform(max(0, (low - 20) / 100), min(1, (high + 12) / 70))
+            command = pull * np.array([np.cos(phi), np.sin(phi), 0., 0.])
+            # Equal preload within an antagonistic pair leaves room for both pulls.
+            command += np.tile(rng.uniform(0, np.minimum(.1, 1 - command[:2])), 2)
+            goal = limit * np.roll(command, quadrant)
+            try:
+                target = settled_pose(env, goal, seed)
+            except ResetError:
                 continue
-            cases.append({"case_id": len(cases), "seed": seed + attempt,
-                          "start_torque": start.tolist(), "target_pos": poses[1].tolist(),
-                          "target_generation_torque": goal.tolist()})
-            if len(cases) == count:
-                break
-        if len(cases) != count:
-            raise RuntimeError(f"Only found {len(cases)} valid cases after {count * 100} attempts.")
+            theta = np.degrees(np.arctan2(np.linalg.norm(target[:2]), target[2]))
+            azimuth = np.arctan2(target[1], target[0]) % (2 * np.pi)
+            if not (low <= theta < high and int(azimuth / (np.pi / 2)) == quadrant):
+                continue
+            start = rng.uniform(0, limit * config["reset_torque_fraction"], env.model.nu)
+            try:
+                initial = settled_pose(env, start, seed)
+            except ResetError:
+                continue
+            if np.linalg.norm(initial - target) > 2 * config["goal_distance"]:
+                return {"case_id": case_id, "seed": seed, "start_torque": start.tolist(),
+                        "start_tcp_m": initial.tolist(), "target_pos": target.tolist(),
+                        "target_generation_torque": goal.tolist()}
+        raise RuntimeError(f"No settled pair after 100 attempts for case {case_id}, "
+                           f"polar angle {low}–{high}°, quadrant {quadrant}. Check model and torque limits.")
     finally:
         env.close()
-    return {"version": 1, "seed": seed, "physics": physics_signature(config),
-            "target_distribution": "Simulation-reached TCP poses in the training spherical sector; log-spaced motor effort",
+
+
+def generate_cases(config, count=500, seed=20261224, workers=1):
+    """Generate an independent angularly stratified suite without a policy."""
+    if count < 1 or workers < 1:
+        raise ValueError("count and workers must be positive")
+    jobs = [(config, i, seed + i) for i in range(count)]
+    if workers == 1:
+        cases = list(map(_generate_case, jobs))
+    else:
+        from concurrent.futures import ProcessPoolExecutor
+        with ProcessPoolExecutor(workers) as pool:
+            cases = list(pool.map(_generate_case, jobs))
+    return {"version": 2, "kind": "benchmark", "seed": seed, "physics": physics_signature(config),
+            "target_distribution": "Settled poses, five 18-degree polar bands x four azimuth quadrants, "
+                                   "including upright poses beyond the geometric training sector.",
             "cases": cases}
 
 
-def load_cases(path=DEFAULT_CASES, config=None):
-    suite = json.loads(Path(path).read_text())
-    if suite["version"] != 1 or not suite["cases"]:
+def suite_path(config, path=None):
+    if path is not None:
+        return Path(path)
+    return LEGACY_CASES if config.get("legacy_checkpoint") else DEFAULT_CASES
+
+
+def load_cases(path=None, config=None):
+    suite = json.loads(suite_path(config or {}, path).read_text())
+    if suite["version"] not in (1, 2) or not suite["cases"]:
         raise ValueError("Unsupported or empty continuum test suite.")
     if config is not None and suite["physics"] != physics_signature(config):
         raise ValueError("Test suite physics differs from the checkpoint. Generate a separate matching suite.")
+    ids = [row["case_id"] for row in suite["cases"]]
+    if len(set(ids)) != len(ids):
+        raise ValueError("Duplicate case IDs in test suite.")
     return suite
 
 
@@ -96,11 +126,12 @@ def cli():
     parser = argparse.ArgumentParser(description="Generate a fixed continuum evaluation set.")
     parser.add_argument("--output", type=Path, required=True, help="New JSON file; existing suites are preserved.")
     parser.add_argument("--count", type=int, default=500)
-    parser.add_argument("--seed", type=int, default=20260911)
+    parser.add_argument("--seed", type=int, default=20261224)
+    parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args()
     if args.output.exists():
         parser.error("Output already exists; choose a new filename to preserve the benchmark.")
-    suite = generate_cases(get_config(), args.count, args.seed)
+    suite = generate_cases(get_config(), args.count, args.seed, args.workers)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x") as stream:
         json.dump(suite, stream, indent=2, allow_nan=False)

@@ -34,7 +34,7 @@ Settings = {
     "reset_attempts": 8,
     "control_timestep_s": 0.01,  # Ten 1 ms physics substeps per action.
     "test_cases": 500,
-    "test_seed": 20260911,  # Separate from training and callback evaluation.
+    "test_seed": 20261224,  # Separate from training and callback evaluation.
 
     # Episode boundaries, measured in control steps (0.01 s for the default XML).
     "goal_distance": 0.05,  # Metres.
