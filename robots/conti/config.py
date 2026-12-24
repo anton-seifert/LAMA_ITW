@@ -21,6 +21,8 @@ Settings = {
     "algo": "PPO",  # PPO or SAC.
     "output_root": "logs/conti",  # Relative to the repository, never to cwd.
     "robot": "conti",
+    "observation_mode": "single_imu",  # dual_imu needs a second accel + gyro site in the XML.
+    "home_angles_rad": None,  # None uses the straight XML reference. Or provide four calibrated angles.
     "max_motor_torque_nm": 4.6,
     "max_control_torque_nm": 0.1,  # Provisional nominal simulation range, not a hardware rating.
     "pulley_radius_m": 0.01,

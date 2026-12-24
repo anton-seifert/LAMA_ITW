@@ -12,6 +12,7 @@ from mujoco import viewer
 import numpy as np
 
 from robots.conti.bending import ModuleBending
+from robots.conti.observations import ObservationLayout
 from shared.paths import project_path
 
 
@@ -22,9 +23,9 @@ class ResetError(RuntimeError):
 class RobotWorldEnv(gym.Env):
     """Reach a world-frame target and remain within its goal radius.
 
-    Observation layout (units depend on the saved transmission):
-      agent: actuator length, velocity, force, previous action (4 * nu, float32).
-      sensors: XML sensor order (accelerometer then gyro: 6, float32).
+    Observation layout for new policies:
+      agent: home-relative angle, angular speed and applied command (3 * nu, float32).
+      sensors: local accelerometer then gyro XYZ per IMU, TCP first (float32).
       target: world-frame position in metres (3, float64).
 
     For the default XML, nu=4, nq=24 and nv=18. Ball-joint coordinates are
@@ -109,26 +110,18 @@ class RobotWorldEnv(gym.Env):
         self.viewer = None
         self.render_mode = render_mode
 
+        self.layout = ObservationLayout(self.model, config)
         self.observation_space = gym.spaces.Dict({
-            "agent": gym.spaces.Box(-np.inf, np.inf, shape=(4 * self.model.nu,), dtype=np.float32),
-            "sensors": gym.spaces.Box(-np.inf, np.inf, shape=self.data.sensordata.shape, dtype=np.float32),
+            "agent": gym.spaces.Box(-np.inf, np.inf, shape=(self.layout.agent_size,), dtype=np.float32),
+            "sensors": gym.spaces.Box(-np.inf, np.inf, shape=(self.layout.sensor_size,), dtype=np.float32),
             "target": gym.spaces.Box(-np.inf, np.inf, shape=(3,), dtype=np.float64),
         })
         self.action_space = gym.spaces.Box(-1, 1, shape=(self.model.nu,), dtype=np.float32)
 
     def _get_obs(self):
         # Read after the physics step; the action history includes that step's action.
-        agent = np.concatenate([
-            self.data.actuator_length,
-            self.data.actuator_velocity,
-            self.data.actuator_force,
-            self.last_action,
-        ]).astype(np.float32)
-        return {
-            "agent": agent,
-            "sensors": self.data.sensordata.astype(np.float32),
-            "target": self.target_pos.copy(),
-        }
+        agent, sensors = self.layout.read(self.data, self.last_action)
+        return {"agent": agent, "sensors": sensors, "target": self.target_pos.copy()}
 
     def _get_info(self):
         return deepcopy(self.info)

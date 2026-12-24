@@ -67,7 +67,8 @@ class ContiPipelineTests(unittest.TestCase):
         self.addCleanup(env.close)
         case = {"start_torque": [0.025] * 4, "target_pos": [0, 0, .4]}
         obs, _ = env.reset(options=case)
-        np.testing.assert_allclose(obs["agent"][-4:], -.5)
+        np.testing.assert_allclose(obs["agent"][-4:], .025)
+        np.testing.assert_allclose(env.last_action, -.5)
         _, _, _, _, info = env.step([-.5] * 4)
         self.assertEqual(info["energy"], 0)
         np.testing.assert_allclose(info["delta_torque_nm"], 0)
@@ -75,6 +76,7 @@ class ContiPipelineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "start_torque"):
             env.reset(options=dict(case, start_torque=[.101] * 4))
         config.pop("max_control_torque_nm")
+        config.pop("observation_mode")
         old = RobotWorldEnv(dict(config, legacy_checkpoint=True))
         self.addCleanup(old.close)
         old.reset(options=case)
