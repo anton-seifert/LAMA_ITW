@@ -27,6 +27,15 @@ folding, including a median nominal TCP height of −127 mm for the 1.15 N·m
 group. The simulation operating limit is provisionally 0.1 N·m, with random
 resets up to 0.075 N·m. Neither limit qualifies hardware operation.
 
+At the random start limit of 0.075 N·m, all 32 independent commands per
+model passed on the first attempt. The table shows simulated time, distance
+from the base and vertical height at reset.
+
+| Model | Settling time median / P95 | Median radius | Median height | Worst 100 ms drift |
+| --- | ---: | ---: | ---: | ---: |
+| Nominal | 4.55 / 5.00 s | 574 mm | 428 mm | 0.642 mm |
+| Spring | 3.19 / 3.68 s | 496 mm | 430 mm | 0.629 mm |
+
 ## Replaying the original 500 pairs
 
 Keep `test_cases.json` for legacy policies. For this migration audit only,
@@ -71,3 +80,12 @@ An independent second pass reproduced all 500 targets and starts. All
 drift was 0.706 mm for starts and 0.702 mm for targets. Median / P95 simulated
 settling time was 4.53 / 4.95 s for starts and 4.62 / 5.05 s for goals. This verifies
 endpoints, not transitions, policy performance or hardware accuracy.
+
+To recheck the saved starts and goals against the versioned baseline, run
+the following from the repository root. This command never loads a policy.
+The CSV keeps failed rows and records drift relative to the measured start
+separately from error relative to the stored position.
+
+```bash
+python -m robots.conti.check_starts --cases robots/conti/test_cases_v2.json > /tmp/conti-endpoints.csv
+```

@@ -183,6 +183,16 @@ Kugelgelenken (`nq=24`, `nv=18`, `nu=4`). Die Spring-Variante ergänzt axiale
 Slides. Beide verwenden 1 ms Physikschritt, zehn Substeps pro Action, maximal
 500 Actions bzw. 5 s pro Episode. Das [parametrische Modell](parametric_model.md)
 mit fünf kompressiblen Modulen ist separat wählbar und rechnet mit 5 µs.
+Seine ursprüngliche Biegesteifigkeit führt unter Eigengewicht zum Kippen.
+Für die Kalibrierung gibt es eine [separate Versuchsvariante](../../docs/experiments/conti-upright.md).
+
+Neun feste Lastfälle ohne Policy testen. Die CSV enthält Einschwingzeit,
+TCP-Drift, Position und größten Modulwinkel. Nur die XML austauschen,
+die übrigen Einstellungen kommen aus der versionierten Baseline.
+
+```bash
+python -m robots.conti.check_starts --xml assets/continuums_robot.xml
+```
 
 **Reset.** Konstante Startmomente bis 0,075 N·m je Motor. Während 100 ms
 müssen TCP-Geschwindigkeit, Winkelgeschwindigkeiten und ggf. axiale

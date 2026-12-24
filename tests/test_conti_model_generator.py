@@ -125,6 +125,34 @@ class ParametricModelTests(unittest.TestCase):
             coords = [model.joint(f"seg{i+1}_elem{e}_compression").qposadr[0] for e in range(1, n+1)]
             self.assertAlmostEqual(-data.qpos[coords].sum(), 3 / p.axial_stiffness_n_per_m[i], delta=1e-6)
 
+    def test_custom_values_do_not_claim_reference_calibration(self):
+        p = RobotParameters()
+        p.axial_stiffness_n_per_m[1] = 900
+        root = ET.fromstring(generate_xml(p))
+        note = root.find("./custom/text[@name='calibration']").get("data")
+        self.assertIn("0.0029 Nm/deg", note)
+        self.assertNotIn("500g", note)
+        self.assertIn("Axial: custom", note)
+
+    def test_upright_trial_recovers_after_small_tilt(self):
+        path = Path(__file__).resolve().parents[1] / "robots/conti/segment_parameters_upright_trial.json"
+        p = RobotParameters(**json.loads(path.read_text()))
+        root = ET.fromstring(generate_xml(p))
+        note = root.find("./custom/text[@name='calibration']").get("data")
+        self.assertIn("Bending: custom", note)
+        self.assertNotIn("0.0029 Nm/deg", note)
+        self.assertIn("500g", note)
+        model, data = compile_model(p)
+        data.qpos[0] = 1e-4
+        mujoco.mj_forward(model, data)
+        initial = np.linalg.norm(data.site("tcp").xpos[:2])
+        self.assertGreater(initial, 4e-5)
+        mujoco.mj_step(model, data, nstep=round(1.0 / model.opt.timestep))
+        mujoco.mj_forward(model, data)
+        self.assertLess(np.linalg.norm(data.site("tcp").xpos[:2]), initial / 10)
+        self.assertGreater(data.site("tcp").xpos[2], 0.49)
+        self.assertFalse(data.warning.number.any())
+
     def test_motor_load_release_and_no_extension(self):
         cases = [np.zeros(4), np.full(4, 4.6), np.zeros(4)]
         cases += [np.eye(4)[i] * 4.6 for i in range(4)]

@@ -16,17 +16,28 @@ LEGACY_CASES = Path(__file__).with_name("test_cases.json")
 DEFAULT_CASES = Path(__file__).with_name("test_cases_v2.json")
 
 
-def settled_pose(env, torque, seed):
-    """Verify an independent 100 ms hold, returning the pose at reset."""
+def measure_start(env, torque, seed):
+    """Measure the settled pose and peak TCP drift in the next 100 ms."""
     env.reset(seed=seed, options={"start_torque": torque, "target_pos": [0, 0, 0.5]})
     model, data = env.model, env.data
     xyz = data.site_xpos[env.tcp_id].copy()
+    angles, _ = env.bending.measure(data)
+    peak_drift = 0.0
     for _ in range(round(0.1 / model.opt.timestep)):
         mujoco.mj_step(model, data)
         mujoco.mj_forward(model, data)
         drift = np.linalg.norm(data.site_xpos[env.tcp_id] - xyz)
-        if not np.isfinite(drift) or drift > 0.001 or data.warning.number.any() or env.check_floor_collision():
-            raise ResetError("Pose failed the 100 ms hold check (drift > 1 mm, contact or warning).")
+        if not np.isfinite(drift) or data.warning.number.any() or env.check_floor_collision():
+            raise ResetError("Non-finite TCP, contact or warning during the 100 ms hold.")
+        peak_drift = max(peak_drift, float(drift))
+    return xyz, peak_drift, float(angles.max(initial=0.0))
+
+
+def settled_pose(env, torque, seed):
+    """Only accept poses with at most 1 mm drift during an independent hold."""
+    xyz, drift, _ = measure_start(env, torque, seed)
+    if drift > 0.001:
+        raise ResetError(f"TCP drift {drift * 1000:.3f} mm exceeded 1 mm during the 100 ms hold.")
     return xyz
 
 

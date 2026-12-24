@@ -20,7 +20,7 @@ gepusht. Der Branch baut auf `codex/parametric-continuum` auf. `main` blieb unve
 
 ## Was geprüft wurde
 
-- **72/72 automatisierte Tests bestanden.** PPO-Smoke-Test mit zwei Workern, 24 Transitions, zwei Validierungen und Checkpoint-Reload. Alle 20 Diagnosefälle liefen ohne Reset-Fehler. Das ist ein Funktionstest. Die Policy wurde nicht ausgelernt.
+- **76/76 automatisierte Tests bestanden.** PPO-Smoke-Test mit zwei Workern, 24 Transitions, zwei Validierungen und Checkpoint-Reload. Alle 20 Diagnosefälle liefen ohne Reset-Fehler. Das ist ein Funktionstest. Die Policy wurde nicht ausgelernt.
 - **288/288 Starts** im nominalen und im Spring-Modell eingeschwungen. Größte Drift in den folgenden 100 ms bei konstantem Moment **0,757 mm**.
 - **1.000/1.000 Start- und Zielzustände** der neuen 500 Fälle reproduziert, maximale Drift **0,706 mm**. Die alte Suite bleibt für ältere Runs erhalten. Nur 107 ihrer 500 gespeicherten Ziele ließen sich mit denselben Momenten im korrigierten Modell auf 5 cm genau reproduzieren.
 - **Kein Policy-Score auf den 500 Fällen.** Der Abschlusstest bleibt bis zum fertigen Training reserviert. 316 Ziele liegen außerhalb des geometrischen Trainingsbereichs. Der Bericht weist die Teilgruppen separat aus. [Messwerte und Grenzen](conti-static-reset.md)
@@ -34,8 +34,11 @@ keine axiale Verlängerung über Nennlänge auf. Das kostet 2.000 Physikschritte
 pro Action und 3 mm Vorspannweg im gesamten Modell.
 Bei einseitig 0,01 oder 0,04 N·m überschritt die Biegung eines Moduls 80° und
 der Reset lief nach 7 s ins Timeout. Ein weiterer Start kam unterhalb der
-Basis zur Ruhe. Die Steifigkeit aus der Motorrechnung braucht eine eindeutige
-Bezugslänge und eine Messung am Roboter. [Biegung und Lastwechsel](../decisions/conti-bending.md)
+Basis zur Ruhe. Unter Eigengewicht wächst ein seitlicher Versatz von 0,05 mm
+in 2 s auf 111 mm. Die [separate Versuchsvariante](conti-upright.md) kehrt
+mit fünffacher Biegesteifigkeit und zehnfacher Biegedämpfung in die Senkrechte
+zurück. Die Bezugslänge aus der Motorrechnung und die Messwerte am Roboter
+bleiben offen. [Biegung und Lastwechsel](../decisions/conti-bending.md)
 
 **Hardware.** 0,1 N·m ist eine vorläufige Simulationsgrenze. Der separate
 Motorgrenzwert beträgt 4,6 N·m. Auch das Reward-Gewicht 100, die Dämpfung und

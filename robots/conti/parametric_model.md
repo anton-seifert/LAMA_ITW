@@ -73,6 +73,11 @@ that as **N·m/degree for one physical segment**, converting it as:
 That script alone does not establish the specimen length or measurement method;
 the per-segment interpretation still needs experimental confirmation.
 
+**Upright stability.** This default loses its upright pose after a tiny
+perturbation under gravity. An [experimental alternative](../../docs/experiments/conti-upright.md)
+tests a different reference length and higher damping. It is opt-in and
+has not been calibrated against real modules.
+
 Axial stiffness is the user's provisional **per-segment** estimate:
 
 `K_axial = (0.5 kg × 9.81 m/s²) / 0.01 m = 490.5 N/m`.
@@ -184,7 +189,7 @@ accelerometer/gyro observation order. It has `nq=nv=75`, `nu=4` with the supplie
 discretization. The single-IMU actor receives 12 motor values, six IMU
 channels and three target coordinates. See the [observation contract](README.md).
 
-Training defaults to the six-link nominal model. The parametric XML is validated
-for mechanical tests and a short rollout from an unloaded, straight start.
-Random settling, reachability and policy performance need separate checks.
+Training defaults to the six-link nominal model. The original parametric XML
+passes the axial checks, but some asymmetric starts fail to settle within
+7 seconds. Reachability and policy performance need separate checks.
 Changing geometry or dynamics requires a new policy and matching test suite.

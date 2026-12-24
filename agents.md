@@ -96,6 +96,9 @@ target XYZ. The dual-IMU experiment requires a second instrumented XML site.
   from bending. Run `tests/test_conti_model_generator.py` after changes.
   Axial stiffness, damping, travel stops, and per-segment interpretation of the
   Info repo's bending stiffness still require physical calibration.
+  The original parameter set tips under small disturbances. Keep the uncalibrated
+  segment_parameters_upright_trial.json separate. Use robots.conti.check_starts
+  to measure settling and drift without a policy before changing physics.
 - Calibrate nominal physics before expanding randomization.
 - Version randomization distributions and their measurement basis.
 - Model relevant sensor noise, bias, delay, actuator response, tendon

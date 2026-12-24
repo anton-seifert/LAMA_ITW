@@ -1,5 +1,7 @@
 """Static-start diagnostics use only independent torque commands, never the holdout."""
 
+import csv
+import io
 import unittest
 from unittest.mock import patch
 
@@ -7,11 +9,37 @@ import mujoco
 import numpy as np
 
 from robots.conti.config_baseline import get_config
+from robots.conti.check_starts import check, probes
 from robots.conti.env import ResetError, RobotWorldEnv
 from robots.conti.test_set import settled_pose
 
 
 class StaticResetTests(unittest.TestCase):
+    def test_static_check_distinguishes_drift_and_reference_error(self):
+        case = {"case_id": 17, "seed": 3, "start_torque": [0] * 4, "target_generation_torque": [0] * 4,
+                "target_pos": [0, 0, 0.4]}
+        stream = io.StringIO()
+        with RobotWorldEnv(get_config()) as env:
+            self.assertEqual(check(env, {"cases": [case]}, stream), 1)
+        start, target = csv.DictReader(io.StringIO(stream.getvalue()))
+        self.assertEqual((start["case"], start["status"]), ("17_start", "ok"))
+        self.assertEqual(target["case"], "17_target")
+        self.assertIn("reference mismatch", target["status"])
+        self.assertLess(float(target["drift_mm"]), 1.0)
+        self.assertGreater(float(target["reference_error_mm"]), 100)
+
+    def test_static_check_preserves_failed_resets_and_skips_negative_goal(self):
+        cases = [{"case_id": 20, "seed": 42, "start_torque": [.04, 0, 0, 0],
+                  "target_generation_torque": None}]
+        stream = io.StringIO()
+        with RobotWorldEnv(dict(get_config(), settling_timeout_s=0.11)) as env:
+            self.assertEqual(check(env, {"cases": cases}, stream), 1)
+        row, = csv.DictReader(io.StringIO(stream.getvalue()))
+        self.assertEqual(row["case"], "20_start")
+        self.assertIn("timeout", row["status"])
+        self.assertEqual(row["drift_mm"], "")
+        self.assertEqual(len(list(probes())), 9)
+
     def test_idle_pose_can_settle_when_timeout_equals_window(self):
         env = RobotWorldEnv(dict(get_config(), settling_timeout_s=0.1, settling_window_s=0.1))
         self.addCleanup(env.close)

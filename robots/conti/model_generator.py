@@ -13,6 +13,11 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 
+# The calculation specifies a rate per degree but no specimen length.
+REFERENCE_BEND_NM_PER_RAD = 0.0029 * 180 / math.pi
+REFERENCE_AXIAL_N_PER_M = 490.5
+
+
 @dataclass
 class RobotParameters:
     lengths_m: list[float] = field(default_factory=lambda: [0.1] * 5)
@@ -21,9 +26,9 @@ class RobotParameters:
     # Info repo, Documentation/Motor Selection/torque_calculation.py:
     # 0.0029 N m/degree, interpreted here as a whole-segment bending stiffness.
     bending_stiffness_nm_per_rad: list[float] = field(
-        default_factory=lambda: [0.0029 * 180 / math.pi] * 5)
+        default_factory=lambda: [REFERENCE_BEND_NM_PER_RAD] * 5)
     # Provisional user estimate: 0.5 kg * 9.81 m/s^2 / 0.01 m PER SEGMENT.
-    axial_stiffness_n_per_m: list[float] = field(default_factory=lambda: [490.5] * 5)
+    axial_stiffness_n_per_m: list[float] = field(default_factory=lambda: [REFERENCE_AXIAL_N_PER_M] * 5)
     bending_damping_nm_s_per_rad: list[float] = field(default_factory=lambda: [0.01] * 5)
     axial_damping_n_s_per_m: list[float] = field(default_factory=lambda: [5.0] * 5)
     # Axial travel is provisional. No mechanical 45-degree bend stop was measured.
@@ -105,6 +110,17 @@ def _add(parent, tag, **attrs):
     return ET.SubElement(parent, tag, {key: str(value) for key, value in attrs.items()})
 
 
+def _calibration(p):
+    """Keep the W&B snapshot from attributing custom inputs to the reference estimates."""
+    bending = ("Info repo motor calculation, 0.0029 Nm/deg interpreted per segment"
+               if all(k == REFERENCE_BEND_NM_PER_RAD for k in p.bending_stiffness_nm_per_rad)
+               else "custom segment values, calibration unspecified")
+    axial = ("provisional 500g / 10mm per segment"
+             if all(k == REFERENCE_AXIAL_N_PER_M for k in p.axial_stiffness_n_per_m)
+             else "custom segment values, calibration unspecified")
+    return f"Bending: {bending}. Axial: {axial}. Damping and stops unmeasured."
+
+
 def generate_xml(parameters: RobotParameters | None = None) -> str:
     """Return standalone MJCF; no callback, plugin, or state clipping required."""
     p = parameters if parameters is not None else RobotParameters()
@@ -124,9 +140,7 @@ def generate_xml(parameters: RobotParameters | None = None) -> str:
     custom = _add(root, "custom")
     _add(custom, "text", name="generator", data="robots.conti.model_generator v2")
     _add(custom, "text", name="parameters_json", data=json.dumps(asdict(p), sort_keys=True))
-    _add(custom, "text", name="calibration", data=(
-        "Bending: Info repo motor calculation, 0.0029 Nm/deg interpreted per segment. "
-        "Axial: provisional 500g / 10mm per segment. Damping and stops unmeasured."))
+    _add(custom, "text", name="calibration", data=_calibration(p))
     world = _add(root, "worldbody")
     _add(world, "light", pos="1 -1 2", dir="-1 1 -2", diffuse="0.8 0.8 0.8")
     _add(world, "geom", name="floor", type="plane", pos=f"0 0 {p.floor_z_m}",
