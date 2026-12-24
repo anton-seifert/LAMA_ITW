@@ -208,7 +208,8 @@ class ContiPipelineTests(unittest.TestCase):
                 path = trainer.train(config)
                 with self.assertRaises(FileExistsError):
                     trainer.train(config)
-            for name in ("best_model.zip", "vec_normalize.pkl", "config.pkl", "config.json", "robot.xml", "manifest.json"):
+            for name in ("best_model.zip", "vec_normalize.pkl", "config.pkl", "config.json",
+                         "robot.xml", "manifest.json", "checksums.json"):
                 self.assertTrue(path.with_name(name).is_file())
             saved = load_checkpoint_config(path)
             xml = mujoco.MjModel.from_xml_path(str(path.with_name("robot.xml")))
@@ -230,8 +231,15 @@ class ContiPipelineTests(unittest.TestCase):
                 self.assertEqual(counts, {key: value.count for key, value in env.obs_rms.items()})
             finally:
                 env.close()
-            path.with_name("robot.xml").write_text("<mujoco/>")
-            with self.assertRaisesRegex(ValueError, "checksum"):
+            for name in ("best_model.zip", "vec_normalize.pkl", "config.pkl", "robot.xml"):
+                artifact = path.with_name(name)
+                original = artifact.read_bytes()
+                artifact.write_bytes(original + b"mismatch")
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "checksum"):
+                    load_checkpoint_config(path)
+                artifact.write_bytes(original)
+            path.with_name("checksums.json").unlink()
+            with self.assertRaisesRegex(FileNotFoundError, "checksums.json"):
                 load_checkpoint_config(path)
 
 

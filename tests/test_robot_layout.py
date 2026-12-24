@@ -175,7 +175,8 @@ class RobotLayoutTests(unittest.TestCase):
                     from robots.conti.test_set import generate_cases
                     cases_path = Path(directory) / "smoke.json"
                     cases_path.write_text(json.dumps(generate_cases(config, count=2, seed=86420)))
-                    result = evaluate(config, trained_model_path=model_path, cases_path=cases_path)
+                    with patch("robots.conti.testing.get_config", side_effect=AssertionError):
+                        result = evaluate(trained_model_path=model_path, cases_path=cases_path)
                     self.assertEqual(result["cases"], 2)
                     self.assertTrue((Path(result["report_dir"]) / "episodes.csv").is_file())
                     self.assertFalse((Path(directory) / "models").exists())
@@ -219,7 +220,7 @@ class RobotLayoutTests(unittest.TestCase):
             self.assertEqual(len(created_envs), 2)
             for env in created_envs:
                 env.close.assert_called_once()
-            tracking.return_value.finish.assert_called_once()
+            tracking.return_value.finish.assert_called_once_with(exit_code=1)
 
     def test_saved_3dof_evaluation(self):
         from robots.dof3.testing import test as evaluate

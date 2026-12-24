@@ -23,13 +23,22 @@ from robots.conti.settings import get_config
 from robots.conti.env import RobotWorldEnv
 from shared.utils import AutoSaveVecNormalize
 from shared.models import model_paths, output_path
-from robots.conti.runtime import ALGO_MAP, make_envs, snapshot_xml
+from robots.conti.runtime import ALGO_MAP, make_envs, record_checkpoint, snapshot_xml
 from robots.conti.tracking import ValidationCallback, log_test_summary, publish_robot
 
 
 N_ENV_MAP = {"An": 26, "Ar": 30, "IT": 11}
 TRAIN_METRICS = ("distance", "energy", "reached_target", "truncated_distance")
 EVAL_METRICS = (*TRAIN_METRICS, "stayed_in_target", "floor_crash")
+
+
+class SaveCheckpointStats(AutoSaveVecNormalize):
+    """EvalCallback has just saved the policy that belongs to these statistics."""
+
+    def _on_step(self):
+        super()._on_step()
+        record_checkpoint(Path(self.save_path))
+        return True
 
 
 def _make_envs(config, count, *, training):
@@ -57,7 +66,7 @@ def _evaluation_callback(eval_env, config, checkpoint_dir, run):
         callback_after_eval=StopTrainingOnNoModelImprovement(
             max_no_improvement_evals=20, min_evals=5,
         ),
-        callback_on_new_best=AutoSaveVecNormalize(str(checkpoint_dir)),
+        callback_on_new_best=SaveCheckpointStats(str(checkpoint_dir)),
     )
 
 
@@ -66,6 +75,7 @@ def train(config=None, *, final_evaluation=None):
     config = get_config() if config is None else deepcopy(config)
     config.setdefault("output_root", "logs/conti")
     config.setdefault("robot", "conti")
+    config["checkpoint_checksums"] = True
     algo = config["algo"]
     if algo not in ALGO_MAP:
         raise ValueError(f"Unsupported continuum algorithm {algo!r}; choose PPO or SAC.")
@@ -83,6 +93,7 @@ def train(config=None, *, final_evaluation=None):
     run = None
     train_env = None
     eval_env = None
+    exit_code = 1
     try:
         snapshot_xml(config, checkpoint_dir / "robot.xml")
         control_env = RobotWorldEnv(config=config)
@@ -136,22 +147,27 @@ def train(config=None, *, final_evaluation=None):
         if not (checkpoint_dir / "best_model.zip").is_file():
             model.save(checkpoint_dir / "best_model.zip")
             train_env.save(str(checkpoint_dir / "vec_normalize.pkl"))
+            record_checkpoint(checkpoint_dir)
 
         if not run.disabled:
-            for filename in ("best_model.zip", "vec_normalize.pkl", "config.pkl", "config.json", "robot.xml", "manifest.json"):
+            for filename in ("best_model.zip", "vec_normalize.pkl", "config.pkl", "config.json",
+                             "robot.xml", "manifest.json", "checksums.json"):
                 run.save(str(checkpoint_dir / filename), base_path=str(checkpoint_dir))
         if final_evaluation is not None:
             summary = final_evaluation(checkpoint_dir / "best_model.zip")
             log_test_summary(run, summary)
-            return summary
+        exit_code = 0
+        return summary if final_evaluation is not None else checkpoint_dir / "best_model.zip"
+    except KeyboardInterrupt:
+        exit_code = 130
+        raise
     finally:
         if train_env is not None:
             train_env.close()
         if eval_env is not None:
             eval_env.close()
         if run is not None:
-            run.finish()
-    return checkpoint_dir / "best_model.zip"
+            run.finish(exit_code=exit_code)
 
 
 def cli():

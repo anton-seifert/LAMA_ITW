@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import hashlib
+import json
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -15,6 +16,20 @@ from robots.conti.env import RobotWorldEnv
 from shared.paths import project_path
 
 ALGO_MAP = {"PPO": PPO, "SAC": SAC}
+PAIR_FILES = ("best_model.zip", "vec_normalize.pkl", "config.pkl", "robot.xml")
+
+
+def _digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def record_checkpoint(directory):
+    """Only mark the checkpoint ready once SB3 has written both files."""
+    digests = {name: _digest(directory / name) for name in PAIR_FILES}
+    pending = directory / "checksums.json.tmp"
+    pending.write_text(json.dumps(digests, indent=2) + "\n")
+    pending.replace(directory / "checksums.json")
 
 
 def make_envs(config, count=1, *, training=False, seed=None, vector_class=DummyVecEnv,
@@ -62,15 +77,23 @@ def snapshot_xml(config, destination):
 def load_checkpoint_config(model_path):
     """Only open trusted policies and pickles. Always resolve the adjacent XML."""
     path = Path(model_path)
-    for artifact in (path, path.with_name("vec_normalize.pkl"), path.with_name("config.pkl"),
-                     path.with_name("robot.xml")):
+    artifacts = [path, *(path.with_name(name) for name in PAIR_FILES[1:])]
+    for artifact in artifacts:
         if not artifact.is_file():
             raise FileNotFoundError(f"Required checkpoint artifact missing: {artifact}")
+    checksums = path.with_name("checksums.json")
+    if checksums.exists():
+        expected = json.loads(checksums.read_text())
+        for name, artifact in zip(PAIR_FILES, artifacts, strict=True):
+            if expected.get(name) != _digest(artifact):
+                raise ValueError(f"Checkpoint checksum mismatch: {artifact}. Restore the matching run files.")
     with path.with_name("config.pkl").open("rb") as stream:
         config = cloudpickle.load(stream)
+    if config.get("checkpoint_checksums") and not checksums.is_file():
+        raise FileNotFoundError(f"Required checkpoint artifact missing: {checksums}")
     snapshot = path.with_name("robot.xml")
     if "snapshot_sha256" in config:
-        if hashlib.sha256(snapshot.read_bytes()).hexdigest() != config["snapshot_sha256"]:
+        if _digest(snapshot) != config["snapshot_sha256"]:
             raise ValueError(f"Checkpoint XML checksum mismatch: {snapshot}")
     else:
         config["legacy_checkpoint"] = True

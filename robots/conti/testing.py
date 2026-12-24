@@ -116,7 +116,9 @@ def summarize(rows, suite, cases_path, model_path):
 def test(general_config=None, timestamp=None, trained_model_path=None,
          cases_path=None, limit=None, case_id=None):
     """Save selected cases, episode CSV, summary and failures in a fresh report."""
-    lookup = get_config() if general_config is None else general_config
+    lookup = general_config
+    if lookup is None:
+        lookup = {} if trained_model_path is not None else get_config()
     model_path, _ = model_paths(lookup, timestamp, trained_model_path)
     config = load_checkpoint_config(model_path)
     cases_path = suite_path(config, cases_path)
@@ -163,15 +165,15 @@ def cli():
     args = parser.parse_args()
     if args.speed != 1. and args.replay_case is None:
         parser.error("--speed requires --replay-case")
-    config = get_config()
+    config = {} if args.model is not None else get_config()
     config["algo"] = args.algo
     try:
         if args.replay_case is not None:
-            from shared.render import render
+            from robots.conti.replay import replay
             model_path, _ = model_paths(config, args.timestamp, args.model)
             saved = load_checkpoint_config(model_path)
             case = select_cases(load_cases(args.cases, saved), args.replay_case)[0]
-            render(config=saved, trained_model_path=model_path, start_config=case, render_mode="human", speed=args.speed)
+            replay(model_path, case=case, speed=args.speed)
         else:
             test(config, args.timestamp, args.model, args.cases, args.limit, args.case_id)
     except (ValueError, FileNotFoundError, ResetError) as error:
