@@ -55,13 +55,7 @@
     0.02,
     0.02
   ],
-  "max_bend_deg": [
-    45.0,
-    45.0,
-    45.0,
-    45.0,
-    45.0
-  ],
+  "max_bend_deg": null,
   "routing_radii_m": [
     0.025,
     0.025,
@@ -73,8 +67,8 @@
   "backbone_radius_m": 0.006,
   "pulley_radius_m": 0.01,
   "max_motor_torque_nm": 4.6,
-  "timestep_s": 1e-05,
-  "axial_stop_margin_m": 0.00015,
+  "timestep_s": 5e-06,
+  "axial_stop_margin_m": 0.0006,
   "gravity_m_s2": [
     0.0,
     0.0,

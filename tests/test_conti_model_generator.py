@@ -59,6 +59,20 @@ class ParametricModelTests(unittest.TestCase):
         self.assertEqual(len(xml.findall(".//site[@name='guide_0_1']")), 1)
         np.testing.assert_allclose(model.actuator_gear[:, 0], -100)
         np.testing.assert_allclose(model.actuator_ctrlrange, [[0, 4.6]] * 4)
+        np.testing.assert_array_equal(model.jnt_limited, model.jnt_type == mujoco.mjtJoint.mjJNT_SLIDE)
+
+    def test_module_can_bend_past_reward_threshold(self):
+        p = one_segment(5)
+        model, data = compile_model(p)
+        torque = p.bending_stiffness_nm_per_rad[0] * np.deg2rad(50)
+        data.xfrc_applied[model.site("tcp").bodyid[0], 3] = torque
+        mujoco.mj_step(model, data, nstep=round(1.5 / model.opt.timestep))
+        mujoco.mj_forward(model, data)
+        from robots.conti.bending import ModuleBending
+        angles, penalty = ModuleBending(model, 45, 1).measure(data)
+        self.assertAlmostEqual(angles[0], 50, places=3)
+        self.assertAlmostEqual(penalty, -np.deg2rad(5) ** 2, places=6)
+        self.assertFalse(data.warning.number.any())
 
     def test_axial_calibration_and_discretization(self):
         for n in (1, 3, 5, 10):
@@ -104,6 +118,7 @@ class ParametricModelTests(unittest.TestCase):
             max_compression_m=[0.02, 0.03], max_bend_deg=[40, 50], routing_radii_m=[0.02, 0.025, 0.03],
             gravity_m_s2=[0, 0, 0])
         model, data = compile_model(p)
+        self.assertTrue(model.jnt_limited.all())  # Opt-in legacy ranges still work.
         data.xfrc_applied[model.site("tcp").bodyid[0], 2] = -3
         mujoco.mj_step(model, data, nstep=round(1.5 / model.opt.timestep))
         for i, n in enumerate(p.elements_per_segment):
@@ -111,15 +126,24 @@ class ParametricModelTests(unittest.TestCase):
             self.assertAlmostEqual(-data.qpos[coords].sum(), 3 / p.axial_stiffness_n_per_m[i], delta=1e-6)
 
     def test_motor_load_release_and_no_extension(self):
-        model, data = compile_model()
-        coordinates = compression_coordinates(model)
-        peak_extension = 0.0
         cases = [np.zeros(4), np.full(4, 4.6), np.zeros(4)]
         cases += [np.eye(4)[i] * 4.6 for i in range(4)]
         cases += [np.array([4.6, 0, 4.6, 0]), np.array([0, 4.6, 0, 4.6]), np.zeros(4)]
+        self._check_loading(cases, 0.2)
+
+    def test_rapid_diagonal_reversals_and_release(self):
+        # Combined-axis switching can excite slide modes missed by long single pulls.
+        cases = np.array([[1, 1, 0, 0], [0, 0, 1, 1], [0, 1, 1, 0], [1, 0, 0, 1],
+                          [0, 0, 0, 0], [1, 0, 1, 1], [1, 1, 0, 1], [1, 1, 1, 0], [0, 0, 0, 0]])
+        self._check_loading(cases * 4.6, 0.01)
+
+    def _check_loading(self, cases, duration):
+        model, data = compile_model()
+        coordinates = compression_coordinates(model)
+        peak_extension = 0.0
         for controls in cases:
             data.ctrl[:] = controls
-            for _ in range(round(0.2 / model.opt.timestep)):
+            for _ in range(round(duration / model.opt.timestep)):
                 mujoco.mj_step(model, data)
                 self.assertTrue(np.isfinite(data.qpos).all())
                 self.assertTrue(np.isfinite(data.qvel).all())
@@ -149,7 +173,7 @@ class ParametricModelTests(unittest.TestCase):
             obs, _ = env.reset(seed=12, options={"start_torque": [0] * 4,
                                                 "target_pos": [0.1, 0, 0.4]})
             self.assertTrue(env.observation_space.contains(obs))
-            self.assertEqual(env.frame_skip, 1000)
+            self.assertEqual(env.frame_skip, 2000)
             start = env.data.time
             for _ in range(5):
                 obs, reward, _, _, _ = env.step(np.full(4, 0.002, dtype=np.float32))

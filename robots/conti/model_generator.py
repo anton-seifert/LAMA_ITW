@@ -26,18 +26,18 @@ class RobotParameters:
     axial_stiffness_n_per_m: list[float] = field(default_factory=lambda: [490.5] * 5)
     bending_damping_nm_s_per_rad: list[float] = field(default_factory=lambda: [0.01] * 5)
     axial_damping_n_s_per_m: list[float] = field(default_factory=lambda: [5.0] * 5)
-    # Provisional travel limits, not measured physical stops.
+    # Axial travel is provisional. No mechanical 45-degree bend stop was measured.
     max_compression_m: list[float] = field(default_factory=lambda: [0.02] * 5)
-    max_bend_deg: list[float] = field(default_factory=lambda: [45.0] * 5)
+    max_bend_deg: list[float] | None = None  # Explicit legacy limits only.
     # One radius at each shared boundary: n segments have n+1 guide stations.
     routing_radii_m: list[float] = field(default_factory=lambda: [0.025] * 6)
     backbone_radius_m: float = 0.006
     pulley_radius_m: float = 0.01
     max_motor_torque_nm: float = 4.6
     # Conservative step for abrupt full-torque loading of this very light arm.
-    timestep_s: float = 0.00001
+    timestep_s: float = 0.000005
     # Total stop activation margin per segment, split over its elements.
-    axial_stop_margin_m: float = 0.00015
+    axial_stop_margin_m: float = 0.0006
     gravity_m_s2: list[float] = field(default_factory=lambda: [0.0, 0.0, -9.81])
     floor_z_m: float = -0.8
 
@@ -50,8 +50,10 @@ class RobotParameters:
             "lengths_m", "masses_kg", "elements_per_segment",
             "bending_stiffness_nm_per_rad", "axial_stiffness_n_per_m",
             "bending_damping_nm_s_per_rad", "axial_damping_n_s_per_m",
-            "max_compression_m", "max_bend_deg",
+            "max_compression_m",
         )
+        if self.max_bend_deg is not None:
+            arrays += ("max_bend_deg",)
         for name in arrays:
             values = getattr(self, name)
             if not isinstance(values, (list, tuple)) or len(values) != count:
@@ -69,7 +71,8 @@ class RobotParameters:
             raise ValueError("elements_per_segment must contain positive integers")
         if any(c >= length for c, length in zip(self.max_compression_m, self.lengths_m)):
             raise ValueError("max_compression_m must be smaller than the segment length")
-        if any(angle >= 90 * n for angle, n in zip(self.max_bend_deg, self.elements_per_segment)):
+        if self.max_bend_deg is not None and any(
+                angle >= 90 * n for angle, n in zip(self.max_bend_deg, self.elements_per_segment)):
             raise ValueError("max_bend_deg / elements_per_segment must be less than 90 degrees")
         if (not isinstance(self.routing_radii_m, (list, tuple))
                 or len(self.routing_radii_m) != count + 1):
@@ -119,7 +122,7 @@ def generate_xml(parameters: RobotParameters | None = None) -> str:
     _add(defaults, "geom", contype="2", conaffinity="1", friction="0.8 0.01 0.001")
     _add(defaults, "site", size="0.0015", rgba="0.9 0.7 0.2 1")
     custom = _add(root, "custom")
-    _add(custom, "text", name="generator", data="robots.conti.model_generator v1")
+    _add(custom, "text", name="generator", data="robots.conti.model_generator v2")
     _add(custom, "text", name="parameters_json", data=json.dumps(asdict(p), sort_keys=True))
     _add(custom, "text", name="calibration", data=(
         "Bending: Info repo motor calculation, 0.0029 Nm/deg interpreted per segment. "
@@ -150,14 +153,18 @@ def generate_xml(parameters: RobotParameters | None = None) -> str:
         radius = p.backbone_radius_m
         inertia = _numbers([half_mass * radius**2 * 0.4] * 3)
         colour = "0.15 0.7 0.45 1" if segment % 2 else "0.1 0.45 0.8 1"
+        # The soft module threshold belongs to the reward, independent of resolution.
+        bend_limits = {"limited": "false"}
+        if p.max_bend_deg is not None:
+            limit = math.radians(p.max_bend_deg[i]) / n
+            bend_limits = {"limited": "true", "range": _numbers([-limit, limit])}
         for element in range(1, n + 1):
             prefix = f"seg{segment}_elem{element}"
             bend = _add(parent, "body", name=f"{prefix}_bend")
             _add(bend, "inertial", pos="0 0 0", mass=half_mass, diaginertia=inertia)
-            limit = math.radians(p.max_bend_deg[i]) / n
             for axis, vector in (("x", "1 0 0"), ("y", "0 1 0")):
                 _add(bend, "joint", name=f"{prefix}_bend_{axis}", type="hinge", axis=vector,
-                     range=_numbers([-limit, limit]), stiffness=n * p.bending_stiffness_nm_per_rad[i],
+                     **bend_limits, stiffness=n * p.bending_stiffness_nm_per_rad[i],
                      damping=n * p.bending_damping_nm_s_per_rad[i])
             # Start at the activation margin, avoiding an artificial impact
             # during mj_resetData. With ref=-guard and pos=h-guard, physical

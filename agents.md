@@ -18,13 +18,22 @@ Start with robots/conti/README.md for the continuum pipeline, current
 observation/action contracts, and behavior follow-ups. Keep fixes to the
 remaining RL/API issues separate from structural cleanup.
 
-Continuum outputs use robots/conti/<category>/<algorithm>/<timestamp>/.
-The continuum runner trains then evaluates test_cases.json (500 fixed cases);
-train.py runs training only. Keep this benchmark out of training and validation.
-Continuum actuators use 4.6 N m maximum torque and a 0.01 m ideal pulley radius
-(gear=-100, pulling only), with 0.001 s implicitfast physics and 0.01 s control.
-New checkpoints include configuration, XML and version/seed manifests; old
-continuum policies need their original physics and observation units.
+Continuum outputs use logs/conti/<timestamp>/{checkpoint,results,tracking}/.
+Initialize ignored config.py with python -m robots.conti.settings. Keep
+config_template.py and config_baseline.py separate. Tests use the baseline.
+The runner trains then evaluates test_cases_v2.json (500 fixed cases).
+Keep these cases out of training and validation. test_cases.json is the
+legacy suite. Use --smoke for a short baseline run or --skip-test for training.
+The nominal model uses 1 ms implicitfast physics and 10 ms control. Map each
+action in [-1, 1] linearly to [0, 0.1] N m (provisional), with a separate
+4.6 N m actuator ceiling and 10 mm pulley (gear=-100, pulling only).
+Monitor TCP and per-DOF velocities for 100 ms before accepting a reset.
+Use runtime.make_envs for train, validation, evaluation and replay. Only
+training updates normalization. Load saved checkpoints with matching config,
+XML and statistics. New pairs include checksums. Legacy snapshots retain
+their physics, observation layout, reset and action conventions.
+Baseline inputs are 12 motor values, 6 local TCP IMU channels, and world
+target XYZ. The dual-IMU experiment requires a second instrumented XML site.
 
 # Working practices
 
@@ -82,8 +91,9 @@ continuum policies need their original physics and observation units.
   from `robots/conti/segment_parameters.json`; see `robots/conti/parametric_model.md`.
   Do not hand-edit `assets/continuum_parametric.xml`. Parameters describe whole
   physical segments; stiffness and damping scale with discretization count.
-  Its conservative 10 microsecond timestep and axial stop margin are part of the
-  validated configuration. Run `tests/test_conti_model_generator.py` after changes.
+  The generated model uses 5 µs physics and 0.6 mm axial margin per segment.
+  Its 45° threshold is a soft per-module penalty. Keep axial stops independent
+  from bending. Run `tests/test_conti_model_generator.py` after changes.
   Axial stiffness, damping, travel stops, and per-segment interpretation of the
   Info repo's bending stiffness still require physical calibration.
 - Calibrate nominal physics before expanding randomization.

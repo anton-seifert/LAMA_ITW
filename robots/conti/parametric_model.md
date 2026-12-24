@@ -26,7 +26,7 @@ and not an extra tendon guide. Adjacent segments share their boundary guide.
 
 All segment arrays run from **base to tip** and must have the same length.
 Changing the number of physical segments means updating every segment array.
-Numbers use SI units; `max_bend_deg` explicitly uses degrees.
+Numbers use SI units. The optional legacy `max_bend_deg` array uses degrees.
 
 | JSON field | Meaning | Supplied value per segment |
 | --- | --- | --- |
@@ -38,7 +38,7 @@ Numbers use SI units; `max_bend_deg` explicitly uses degrees.
 | `bending_damping_nm_s_per_rad` | Whole-segment bending damping; unmeasured | 0.01 N·m·s/rad |
 | `axial_damping_n_s_per_m` | Whole-segment axial damping; unmeasured | 5 N·s/m |
 | `max_compression_m` | Total shortening before the compression stop; unmeasured | 0.020 m |
-| `max_bend_deg` | Sum of element angle limits, **per bending axis**; unmeasured | 45° |
+| `max_bend_deg` | Optional legacy limits per bending axis | `null` (free bending) |
 
 `routing_radii_m` has **one more entry than the segment arrays**, since it describes
 the shared boundaries. Its default is 0.025 m at every boundary, from the Info
@@ -90,8 +90,14 @@ For a segment divided into `n` elements:
 
 Thus springs in series recover the requested whole-segment stiffness; refinement
 does not silently soften the arm. The bending relation is for a pure moment in
-one plane. Large combined-axis bends remain a discrete approximation, and the
-two per-axis limits are not a single isotropic cone limit.
+one plane. Large combined-axis bends remain a discrete approximation.
+
+The generated hinges are free to bend past 45°. For the RL task, the angle
+between the two boundary +Z axes of each physical segment incurs a quadratic
+penalty above `bending_limit_deg`. Opposite bends in adjacent segments count
+independently. Bends within one segment can cancel. To migrate a v1 parameter
+file, set `max_bend_deg` to `null` and adopt the timestep and margin below.
+An explicit array intentionally restores the old per-axis constraints.
 
 Each element has two bending hinges and an axial slide in their rotated frame.
 There is no independent twist or shear DOF. “Radial stiffness” here means bending
@@ -118,21 +124,23 @@ MuJoCo limits are **soft numerical constraints**, not mathematically exact
 inequalities. See the [MuJoCo joint reference](https://mujoco.readthedocs.io/en/3.4.0/XMLreference.html#body-joint)
 and [constraint solver documentation](https://mujoco.readthedocs.io/en/3.4.0/modeling.html#solver-parameters).
 Plain limits at the old timestep allowed visible transient stretch under abrupt
-full-torque loading. The generated model therefore uses a conservative **10 µs**
-physics step, strong stop impedance, and a **0.15 mm total activation margin per
-segment** (30 µm per element with five elements).
+full-torque loading. The generated model uses a **5 µs** physics step, strong
+stop impedance, and a **0.60 mm total activation margin per segment**
+(120 µm per element with five elements).
 
 The reference configuration starts at that small margin to avoid an artificial
-initial impact. Its centreline length is **499.25 mm**, while the sum of nominal
+initial impact. Its centreline length is **497 mm**, while the sum of nominal
 uncompressed segment lengths is **500 mm**. Spring equilibrium remains at `q=0`.
 The margin slightly precompresses an unloaded segment and affects very small
 loads near zero and near the compression stop; it does not change the 10 mm
-calibration point. Compression stops can also have transient numerical
+calibration point measured from nominal length. From the precompressed
+reference pose, the same load shortens one segment by 9.4 mm.
+Compression stops can also have transient numerical
 penetration under severe loading; they are provisional travel limits, not
 calibrated hard mechanical stops.
 
 The full-torque regression checks every slide at every physics step, including
-release and changes between individual/opposing tendons. It requires extension
+release, diagonal reversals and changes between individual/opposing tendons. It requires extension
 to remain below **10 µm per element** and finite states without MuJoCo warnings.
 This is a numerical acceptance tolerance, not a claim of mathematically zero
 extension for arbitrary parameters or externally edited states. After changing
@@ -141,13 +149,16 @@ checks and reduce the timestep if necessary.
 
 The 4.6 N·m motor limit with a 10 mm pulley permits 460 N per tendon. This is far
 beyond the 4.905 N load used for the provisional compression calibration: full
-torque drives the soft backbone into its stops. A stable load test does not
-validate the physical robot at those loads.
+torque drives the soft backbone into its stops and can fold it back over
+itself. There is no self-contact. Use these loads for numerical stress tests
+only. The nominal pipeline's 0.1 N·m operating limit also needs calibration
+before applying it to this softer model.
 
 ## Testing and use with the existing pipeline
 
 ```bash
 python -m unittest discover -s tests -p test_conti_model_generator.py -v
+python -m robots.conti.stress_test --seed 786321
 ```
 
 Tests cover XML compilation, masses, guide placement, parameter validation,
@@ -165,15 +176,15 @@ config["robot_model_path"] = "assets/continuum_parametric.xml"
 # Keep these consistent with the generator: the environment overrides the XML.
 config["max_motor_torque_nm"] = 4.6
 config["pulley_radius_m"] = 0.01
-config["control_timestep_s"] = 0.01  # 1,000 physics substeps at the supplied timestep.
+config["control_timestep_s"] = 0.01  # 2,000 physics substeps per control step.
 ```
 
 The model preserves `floor`, `tcp`, `target`, four actuators, and the TCP
 accelerometer/gyro observation order. It has `nq=nv=75`, `nu=4` with the supplied
-discretization. The actor still has 16 actuator/action observations and six IMU
-values; those simulated measurements retain the existing pipeline's limitations.
+discretization. The single-IMU actor receives 12 motor values, six IMU
+channels and three target coordinates. See the [observation contract](README.md).
 
-The training default remains unchanged. New geometry and dynamics require new
-policies and a separately generated evaluation set. The old benchmark's physics
-fingerprint must not be bypassed. The 10 µs timestep is substantially more costly
-than the old 1 ms model; optimize it only after checking extension and calibration.
+Training defaults to the six-link nominal model. The parametric XML is validated
+for mechanical tests and a short rollout from an unloaded, straight start.
+Random settling, reachability and policy performance need separate checks.
+Changing geometry or dynamics requires a new policy and matching test suite.
