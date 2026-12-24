@@ -47,7 +47,8 @@ Settings = {
     "energy_reward": 0,  # Squared action changes, not physical energy.
     "in_range_reward": 58,
     "goal_reward": 219,
-    "joint_limit_reward": 0,  # Unused legacy key; no ball-joint limit penalty.
+    "bending_limit_deg": 45.0,  # Per module, measured between its two boundary axes.
+    "bending_reward_weight": 100.0,  # Provisional coefficient per radian squared above the limit.
     "singularity_reward_factor": 0,  # Squared generalized velocity penalty.
     "truncated_distance_reward": 285,
     "crash_reward": 46,

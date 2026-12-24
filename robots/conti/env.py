@@ -12,6 +12,7 @@ import mujoco
 from mujoco import viewer
 import numpy as np
 
+from robots.conti.bending import ModuleBending
 from shared.paths import project_path
 
 
@@ -96,6 +97,8 @@ class RobotWorldEnv(gym.Env):
         self.crash_reward_factor = config["crash_reward"]
         self.floor_distance_reward_factor = config["floor_distance_reward"]
 
+        self.bending = ModuleBending(self.model, config.get("bending_limit_deg", 45),
+                                     config.get("bending_reward_weight", 0))
         self.options = None
         self.target_pos = np.array([])
         self.steps_passed = 0
@@ -325,7 +328,10 @@ class RobotWorldEnv(gym.Env):
         """
         distance = max(float(measurements["distance"]), np.finfo(float).eps)
         action_change = measurements["energy"]
+        angles, penalty = self.bending.measure(self.data)
+        self.info["module_angles_deg"] = angles
         self.rewards = {
+            "bending_reward": penalty,
             "distance_reward": -self.distance_reward_factor * np.log(distance),
             "floor_crash_reward": -self.crash_reward_factor if self.info["floor_crash"] else 0,
             "floor_distance": np.sum(
