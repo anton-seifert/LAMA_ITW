@@ -59,8 +59,20 @@ def _measure_cases(env, config):
                 return torque
         raise ValueError("No settled diagnostic pose 1–5 mm from the goal boundary.")
 
-    # 17/18 vary 3D base-to-TCP distance at fixed +X azimuth. The polar angle
-    # changes too; these are sampled radii, not global workspace extrema.
+    # Match the full 3D ray by adjusting the opposed motor under preload.
+    # Each pair was fitted separately to the two reference XMLs, then remeasured.
+    if model.njnt == 12:
+        polar_deg, rear, front = 15., .0908984433562, .016722051327
+    else:
+        polar_deg, rear, front = 75., .0474722681953, .0995793421974
+    inner, outer = (.1, .1, rear, .1), pull(front)
+    points = np.stack([pose(inner), pose(outer)])
+    radii = np.linalg.norm(points, axis=1)
+    direction = np.array([np.sin(np.deg2rad(polar_deg)), 0., np.cos(np.deg2rad(polar_deg))])
+    if (radii[1] - radii[0] < .005 or
+            np.any(np.linalg.norm(points / radii[:, None] - direction, axis=1) > 1e-5)):
+        raise ValueError("Recalibrate diagnostic cases 17/18. The two radii must lie on the same ray.")
+
     pairs = [
         ("positive_x", straight, x),
         ("negative_x", straight, nx),
@@ -78,8 +90,8 @@ def _measure_cases(env, config):
         ("hold_just_inside", x, boundary(-1)),
         ("low_preload", (.005,) * 4, x),
         ("high_preload", (.05,) * 4, x),
-        ("inner_radius_positive_x", straight, pull(.1)),
-        ("outer_radius_positive_x", straight, pull(.01)),
+        ("inner_radius_positive_x", straight, inner),
+        ("outer_radius_positive_x", straight, outer),
         ("correct_just_outside", x, boundary(1)),
         ("unreachable_above_base", straight, None),
     ]

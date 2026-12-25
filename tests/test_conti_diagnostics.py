@@ -85,7 +85,9 @@ class ContiDiagnosticsTests(unittest.TestCase):
         for i in (17, 18):
             self.assertGreater(goals[i][0], 0.)
             self.assertAlmostEqual(goals[i][1], 0.)
-        self.assertGreater(np.linalg.norm(goals[18]) - np.linalg.norm(goals[17]), .07)
+        inner, outer = (np.linalg.norm(goals[i]) for i in (17, 18))
+        np.testing.assert_allclose(goals[17] / inner, goals[18] / outer, atol=1e-5)
+        self.assertAlmostEqual(outer - inner, .058646 if spring else .007000, delta=.0001)
         self.assertGreater(goals[20][2] - .05, .6)
 
     def test_unsupported_topology(self):

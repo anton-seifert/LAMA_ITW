@@ -113,6 +113,22 @@ ausschließlich Fall 42 und erstellt einen Replay-Ordner. Ohne `--mode`
 öffnet sich der Viewer. Diagnosefall 20 liegt außerhalb der Reichweite und
 zählt separat als Negativtest.
 
+**Fälle 17 und 18** starten identisch und variieren nur den Zielradius auf
+demselben Strahl in der XZ-Ebene. Die Radien sind statisch gemessene
+Vergleichspunkte im untersuchten Drehmomentbereich.
+
+| Modell | Winkel zur Vertikalen | Innen | Außen | Differenz |
+| --- | ---: | ---: | ---: | ---: |
+| Nominal | 75° | 506,56 mm | 513,56 mm | 7,00 mm |
+| Spring | 15° | 503,82 mm | 562,47 mm | 58,65 mm |
+
+Die 50-mm-Zielbereiche überlappen sich. Deshalb in `episodes.csv` zusätzlich
+`final_radial_error_m` vergleichen. Positive Werte bedeuten zu weit außen.
+`upper_saturation_fraction` zählt den Anteil der Schritte, bei denen mindestens
+ein Motor das obere Sollmoment erreicht. `peak_module_<i>_deg` enthält den
+Spitzenwinkel pro Modul ab der ersten Action. `first_step_drift_m` ist der
+Abstand zur gespeicherten Startposition nach der ersten Action.
+
 ## Abschlusstest und W&B
 
 ```bash

@@ -29,6 +29,8 @@ action in [-1, 1] linearly to [0, 0.1] N m (provisional), with a separate
 4.6 N m actuator ceiling and 10 mm pulley (gear=-100, pulling only).
 The nominal and spring viewer sliders use the baseline operating limit.
 New suites match the effective XML checksum after transmission overrides.
+Keep diagnostic cases 17/18 on the same 3D ray within each model. Their
+goal regions overlap. Compare signed radial error alongside success.
 Monitor TCP and per-DOF velocities for 100 ms before accepting a reset.
 Use runtime.make_envs for train, validation, evaluation and replay. Only
 training updates normalization. Load saved checkpoints with matching config,

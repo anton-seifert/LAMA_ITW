@@ -60,6 +60,10 @@ def evaluate_case(model, env, case, config):
     hold = longest = 0
     peak = -1.
     first_entry = None
+    limit = config.get("max_control_torque_nm", config.get("max_motor_torque_nm"))
+    saturated = 0
+    peak_angles = None
+    target_radius = np.linalg.norm(case["target_pos"])
     try:
         for step, (reward, info) in enumerate(episode(model, env, case), 1):
             distance = float(info["distance"])
@@ -67,6 +71,12 @@ def evaluate_case(model, env, case, config):
             distance_sum += distance
             squared_distance += distance * distance
             effort += float(np.sum(np.square(info["motor_torque_nm"])))
+            # Count a step once, even if several motors hit the upper command limit.
+            saturated += int(np.any(info["motor_torque_nm"] >= limit * (1 - 1e-7)))
+            angles = info["module_angles_deg"]
+            peak_angles = angles.copy() if peak_angles is None else np.maximum(peak_angles, angles)
+            if step == 1 and "start_tcp_m" in case:
+                row["first_step_drift_m"] = float(np.linalg.norm(info["tcp"] - case["start_tcp_m"]))
             action_change += float(info["energy"])
             delta = float(np.max(np.abs(info["delta_torque_nm"])))
             if delta > peak:
@@ -84,6 +94,9 @@ def evaluate_case(model, env, case, config):
         "success": bool(info["is_success"]) and not row["floor_collision"],
         "return": total, "steps": step, "settling_time_s": info["settling_time_s"],
         "final_distance_m": distance, "mean_distance_m": distance_sum / step,
+        "target_radius_m": float(target_radius),
+        "final_radial_error_m": float(np.linalg.norm(info["tcp"]) - target_radius),
+        "upper_saturation_fraction": saturated / step,
         "rms_distance_m": float(np.sqrt(squared_distance / step)),
         "first_entry_step": first_entry, "longest_hold_steps": longest,
         "mean_squared_motor_torque_nm2": effort / step, "sum_squared_action_changes": action_change,
@@ -91,6 +104,8 @@ def evaluate_case(model, env, case, config):
         "timeout": bool(info["TimeLimit.truncated"]) and step >= config["max_steps"],
         "stalled": bool(info["truncated_distance"]),
     })
+    for module, angle in enumerate(peak_angles, start=1):
+        row[f"peak_module_{module}_deg"] = float(angle)
     return row
 
 

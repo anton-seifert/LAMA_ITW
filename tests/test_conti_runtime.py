@@ -168,6 +168,28 @@ class ContiRuntimeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             select_cases(suite, case_id=42, limit=1)
 
+    def test_radius_error_and_module_peaks_include_terminal_step(self):
+        config = dict(get_config(), max_steps=3)
+        case = dict(CASE, start_tcp_m=[0., 0., .6], start_torque=[0.] * 4)
+        actions = [np.array([1., 1., -1., -1.]), -np.ones(4), np.zeros(4)]
+        policy = Mock()
+        policy.predict.side_effect = [(a, None) for a in actions]
+        with ExitStack() as stack:
+            env = make_envs(config)
+            stack.callback(env.close)
+            row = evaluate_case(policy, env, case, config)
+        with RobotWorldEnv(config) as robot:
+            robot.reset(seed=case["seed"], options=case)
+            frames = [robot.step(action)[-1] for action in actions]
+        self.assertAlmostEqual(row["upper_saturation_fraction"], 1 / 3)
+        self.assertAlmostEqual(row["target_radius_m"], np.linalg.norm(case["target_pos"]))
+        self.assertAlmostEqual(row["final_radial_error_m"],
+                               np.linalg.norm(frames[-1]["tcp"]) - row["target_radius_m"])
+        self.assertAlmostEqual(row["first_step_drift_m"],
+                               np.linalg.norm(frames[0]["tcp"] - case["start_tcp_m"]))
+        expected = np.max([f["module_angles_deg"] for f in frames], axis=0)
+        np.testing.assert_array_equal([row[f"peak_module_{i}_deg"] for i in range(1, 7)], expected)
+
     def test_sampling_groups_separate_geometry_from_minimum_distance(self):
         cases = [
             dict(CASE, case_id=1, start_tcp_m=[-.4, 0, .3], target_pos=[.4, 0, .3]),
