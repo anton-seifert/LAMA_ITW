@@ -1,6 +1,6 @@
-# Conti · Übergabe vom 24.12.2026
+# Conti · Übergabe vom 24.12.2026, aktualisiert am 25.12.
 
-**Arbeitsstand** · [Branch](https://github.com/anton-seifert/LAMA_ITW/tree/codex/conti-stable-pipeline) auf Basis von `codex/parametric-continuum`. Letzter getesteter Code [db0835d](https://github.com/anton-seifert/LAMA_ITW/commit/db0835dba3b5e2f06ecf3441100878afd97acc83). Kein Merge nach `main`.
+**Arbeitsstand** · [Branch](https://github.com/anton-seifert/LAMA_ITW/tree/codex/conti-stable-pipeline) auf Basis von `codex/parametric-continuum`. Letzter getesteter Code [443eecf](https://github.com/anton-seifert/LAMA_ITW/commit/443eecfc225470d4a55c60dfddb496d3ecae32e8). Kein Merge nach `main`. 13 von 15 Issues sind erledigt.
 
 ## Wiedereinstieg
 
@@ -20,7 +20,7 @@ Der Smoke-Test läuft mit zwei Workern, ohne W&B und ohne Abschlusstest. Für ei
 
 ## Nächste Aufgaben
 
-1. [#13 · Diagnosefälle](https://github.com/anton-seifert/LAMA_ITW/issues/13) · Einzelwahl und alle 20 Fälle laufen. Fälle 17/18 variieren neben dem Radius auch den Polarwinkel. Für einen isolierten Vergleich gleiche räumliche Richtung nachweisen oder die Diagnose als Vergleich bei gleichem Azimut spezifizieren. Sättigung und Spitzenwinkel pro Modul im Fallbericht ergänzen.
+1. **Vor dem nächsten Vergleich die Diagnose-JSON neu erzeugen.** [#13](https://github.com/anton-seifert/LAMA_ITW/issues/13) ist erledigt. Die alten Fälle 17/18 variierten zusätzlich den Polarwinkel. Die neuen Paare haben dieselbe Richtung. In `episodes.csv` den radialen Fehler, die Sättigung und die Spitzenwinkel vergleichen. [Befehle](../../robots/conti/README.md#einzelne-fälle-prüfen)
 2. [#19 · Hardware](https://github.com/anton-seifert/LAMA_ITW/issues/19) · Motor-Homing, Vorzeichen, CAN-Datenalter und IMU-Achsen messen. Zweiten Montageort festlegen. Danach 21 gegen 27 Inputs mit gleichen Seeds und Budgets vergleichen. Seilspannung bleibt ausgeschlossen.
 3. **Modell kalibrieren.** Ein 100-mm-Modul bei Be- und Entlastung vermessen. Kraft gegen Verkürzung, Moment gegen Winkel und Abklingkurve. [Versuchsparameter](conti-upright.md) separat belassen. Nominalmodell für das erste Training verwenden.
 4. **Vor dem langen Run** einen kurzen Online-Test mit W&B durchführen. Prüfen, ob das Artifact vor dem ersten Trainingsschritt sichtbar ist. Die Validierung prüft 20 Episoden je 15.000 Vector Steps. Für die Modellauswahl `python -m robots.conti.train` nutzen. Erst für den Abschluss `python -m robots.conti.run` verwenden. Dieser Befehl startet ein neues Training und wertet danach alle 500 Fälle im selben W&B-Run aus.

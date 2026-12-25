@@ -47,9 +47,17 @@ Motorgrenzwert beträgt 4,6 N·m. Auch das Reward-Gewicht 100, die Dämpfung und
 die Kompression von 10 mm pro Modul unter 500 g sind Annahmen. IMU-Montage,
 Homing, CAN-Timing und ein Vergleich der Observation Spaces stehen aus.
 
-**GitHub-Stand am 25.12.** 12 von 15 Issues sind als erledigt geschlossen.
-Offen sind der Radiusvergleich in #13, der Hardwareabgleich in #19 und
-das zurückgestellte Sequential Tracking mit Curriculum Learning in #21.
+**GitHub-Stand am 25.12.** 13 von 15 Issues sind als erledigt geschlossen.
+Offen sind der [Hardwareabgleich #19](https://github.com/anton-seifert/LAMA_ITW/issues/19)
+und [Sequential Tracking #21](https://github.com/anton-seifert/LAMA_ITW/issues/21).
+
+**Nachtrag zu #13** · [443eecf](https://github.com/anton-seifert/LAMA_ITW/commit/443eecfc225470d4a55c60dfddb496d3ecae32e8)
+gleicht die Richtung der Diagnoseziele 17/18 an. Der Radiusunterschied
+beträgt nominal 7,00 mm und beim Spring-Modell 58,65 mm. Der Einzelbericht
+zu Fall 17 stimmte in allen 33 Spalten mit dem Gesamtlauf überein.
+12 gezielte Tests für Diagnose und Replay bestanden. Alle 20 Fälle liefen
+mit einem separaten Smoke-Checkpoint ohne Reset-Fehler, der Negativtest
+bestand. Es wurde keine Policy auf den 500 Fällen ausgewertet.
 
 Beim Wechsel auf einen älteren Branch vorher die lokale
 `robots/conti/config.py` sichern. Ältere Branches führen diese Datei noch in Git.

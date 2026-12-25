@@ -15,3 +15,9 @@ Modell- und Config-Version unter [experiments](../experiments/) ablegen.
 Für Policy-Vergleiche dieselben Seeds, Trainingsbudgets und separaten
 Validierungsfälle verwenden. Die 500 festen Fälle bleiben dem Abschlusstest
 vorbehalten.
+
+## Drei kleine Versuche vor dem nächsten großen Training
+
+1. **Gleicher TCP, unterschiedliche Vorspannung.** Diagnosefälle 15 und 16 mit derselben Policy abspielen. Beim Nominalmodell bleibt die Startposition gleich. Beim Spring-Modell verkürzt sich die Kette. TCP-Höhe beim Reset, erste Positionsänderung und Zeit bis zum Ziel vergleichen. Das zeigt, ob die Policy auf die Kompression reagiert.
+2. **Steifigkeit aus einem Seitenvideo schätzen.** Eine Skala und je eine Markierung pro Modulgrenze ins Bild nehmen. Aus den sechs Punkten pro Frame die fünf Längen und Richtungen bestimmen. Zuerst eine ebene Bewegung mit bekannter Last auswerten. Steifigkeit an einer Last anpassen und den Fehler bei einer zweiten Last messen. Ein Video in einer Ebene reicht für räumliche Biegung nicht aus.
+3. **Zweite IMU gezielt platzieren.** In der Simulation dieselben Lastwechsel mit einem zusätzlichen Sensor an Modul 2, 3 oder 4 wiedergeben. Jeweils die TCP-IMU und Motorwerte allein gegen die Variante mit Zusatzsensor vergleichen. Als Kriterium den Vorhersagefehler des größten Modulwinkels auf separaten Lastwechseln nutzen. Damit lässt sich der Montageort vor einem erneuten PPO-Training eingrenzen.

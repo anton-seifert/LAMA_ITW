@@ -3,6 +3,10 @@
 Alle Befehle ab Repo-Root. Für eine neue Installation zuerst das
 [Setup mit Python 3.12](../../README.md#setup) ausführen.
 
+[Startposen und Tests](#startposen-und-tests) · [Viewer und Timeline](#einen-run-ansehen) ·
+[Einzelfall](#einzelne-fälle-prüfen) · [Ergebnisse](#dateien-und-config) ·
+[Übergabe](../../docs/experiments/conti-uebergabe-2026-12-24.md)
+
 ## Training mit W&B und Abschlusstest
 
 ```bash
@@ -44,6 +48,61 @@ Online legt der Runner vor `model.learn()` das Artifact `conti-robot` an
 und wartet auf die Bestätigung. Es enthält effektive XML, Modellparameter,
 Config und Manifest. Lokal liegen diese Dateien bereits vor dem Lernen im
 Checkpoint-Ordner.
+
+## Startposen und Tests
+
+**Ohne Training oder W&B** neun konstante Lastfälle pro Modell prüfen.
+Der erste Befehl zeigt die Ergebnisse direkt im Terminal. Für den Vergleich
+schreibt der zweite Block beide CSVs in einen neuen temporären Ordner.
+
+```bash
+source .venv/bin/activate
+python -m robots.conti.check_starts
+```
+
+```bash
+OUT="$(mktemp -d)"
+python -m robots.conti.check_starts --xml assets/continuums_robot.xml > "$OUT/nominal.csv"
+python -m robots.conti.check_starts --xml assets/continuums_robot_spring.xml > "$OUT/spring.csv"
+echo "$OUT"
+```
+
+In der CSV zuerst `status`, `settling_s` und `drift_mm` prüfen. Der Check
+misst die maximale TCP-Abweichung in den 100 ms nach dem Reset. Über 1 mm
+gilt als Fehler. Auch `z_mm` und `max_module_deg` ansehen. Eine gefaltete
+Pose kann ruhig sein.
+
+**Gezielt testen.** Die Befehle lassen sich einzeln ausführen.
+
+```bash
+# Reset, Timeout und Drift
+python -m unittest discover -s tests -p 'test_conti_reset.py' -v
+
+# Alle 20 Diagnosefälle für Nominal- und Spring-Modell
+python -m unittest discover -s tests -p 'test_conti_diagnostics.py' -v
+
+# Training, Evaluation und Replay auf identische Zustände prüfen
+python -m unittest discover -s tests -p 'test_conti_runtime.py' -v
+
+# 45° pro Modul und gegenläufige Biegungen
+python -m unittest discover -s tests -p 'test_conti_bending.py' -v
+
+# Alle Conti-Tests einschließlich Kompression und Lastwechseln, dauert mehrere Minuten
+python -m unittest discover -s tests -p 'test_conti_*.py' -v
+```
+
+**Fünf Module mit Kompression.** Die unkalibrierte
+[Versuchsvariante](../../docs/experiments/conti-upright.md) in einem temporären
+Ordner erzeugen. Das Original bleibt erhalten. Der letzte Befehl prüft die
+axialen Slides bei 160 wechselnden Motorbefehlen. Beide Tests brauchen bei
+5 µs Physikschritt mehrere Minuten.
+
+```bash
+TRIAL="$(mktemp -d)/robot.xml"
+python -m robots.conti.model_generator --parameters robots/conti/segment_parameters_upright_trial.json --output "$TRIAL"
+python -m robots.conti.check_starts --xml "$TRIAL"
+python -m robots.conti.stress_test --xml "$TRIAL" --torque 0.1 --seed 786321
+```
 
 ## Einen Run ansehen
 
@@ -94,6 +153,7 @@ Nominal- und Spring-Modell. Die Diagnose-JSON wird aus der lokalen Modell-Config
 erstellt. Sie muss zur Physik des Checkpoints passen.
 
 ```bash
+read -rp 'Run-Zeitstempel eingeben: ' RUN
 DIAG="$(mktemp -d)/conti-diagnostics.json"
 python -m robots.conti.diagnostics --output "$DIAG"
 
@@ -105,6 +165,24 @@ python -m robots.conti.testing --timestamp "$RUN" --cases "$DIAG" --replay-case 
 
 # Alle Diagnosefälle auswerten
 python -m robots.conti.testing --timestamp "$RUN" --cases "$DIAG"
+```
+
+| IDs | Was du prüfen kannst |
+| --- | --- |
+| 1–6 | Vorzeichen, Symmetrie und diagonale Ziele |
+| 7–10 | Lastwechsel und Rückkehr zur Vertikalen |
+| 11–14, 19 | Kleine Korrekturen und Halten knapp an der Zielgrenze |
+| 15–16 | Einfluss der Vorspannung bei gleichem Ziel |
+| 17–18 | Unterschiedliche Radien auf demselben Strahl |
+| 20 | Unerreichbares Ziel als Negativtest |
+
+Für den **Radiusvergleich** im selben Terminal beide Berichte erzeugen.
+Jeder Aufruf gibt seinen Ergebnisordner aus.
+
+```bash
+for ID in 17 18; do
+    python -m robots.conti.testing --timestamp "$RUN" --cases "$DIAG" --case-id "$ID"
+done
 ```
 
 `--case-id 42` wählt ID 42 in einer Suite, die diese ID enthält.
@@ -211,13 +289,8 @@ mit fünf kompressiblen Modulen ist separat wählbar und rechnet mit 5 µs.
 Seine ursprüngliche Biegesteifigkeit führt unter Eigengewicht zum Kippen.
 Für die Kalibrierung gibt es eine [separate Versuchsvariante](../../docs/experiments/conti-upright.md).
 
-Neun feste Lastfälle ohne Policy testen. Die CSV enthält Einschwingzeit,
-TCP-Drift, Position und größten Modulwinkel. Nur die XML austauschen,
-die übrigen Einstellungen kommen aus der versionierten Baseline.
-
-```bash
-python -m robots.conti.check_starts --xml assets/continuums_robot.xml
-```
+Die [Startchecks](#startposen-und-tests) verwenden die versionierte Baseline
+und die angegebene XML unabhängig von der lokalen Experiment-Config.
 
 **Reset.** Konstante Startmomente bis 0,075 N·m je Motor. Während 100 ms
 müssen TCP-Geschwindigkeit, Winkelgeschwindigkeiten und ggf. axiale

@@ -22,7 +22,23 @@ python -m pip install -r requirements_only_cpu.txt
 Training uses Weights & Biases. Configure your account for tracking, or set
 `WANDB_MODE=disabled` to run without uploading a training run.
 
-For a guided return to the continuum work, start with [the continuum guide](robots/conti/README.md).
+## Conti quick checks
+
+From the repository root, check nine starts with constant motor torques,
+then run two short PPO rollouts and reload the checkpoint. These commands
+leave W&B and the final 500-case evaluation off.
+
+```bash
+source .venv/bin/activate
+python -m robots.conti.settings
+python -m robots.conti.check_starts
+python -m robots.conti.run --smoke
+```
+
+[Start poses, XML and regression tests](robots/conti/README.md#startposen-und-tests) ·
+[Replay a single case](robots/conti/README.md#einzelne-fälle-prüfen) ·
+[Training with W&B](robots/conti/README.md#training-mit-wb-und-abschlusstest) ·
+[Handover](docs/experiments/conti-uebergabe-2026-12-24.md)
 
 ## Robot packages
 
@@ -36,6 +52,7 @@ shared/
     utils.py    normalization callback, evaluation metrics, reward plotting
     paths.py    repository-relative asset resolution
     models.py   policy and matching normalization paths
+    viewer.py   graphical display and GLFW setup
 assets/         MuJoCo XML models, including continuum experiments
 Media&Models/   archived trained models, their configs/normalization, and videos
 tests/         package and pipeline smoke tests
