@@ -4,7 +4,8 @@
 [`codex/conti-stable-pipeline`](https://github.com/anton-seifert/LAMA_ITW/tree/codex/conti-stable-pipeline)
 gepusht. Der Branch baut auf `codex/parametric-continuum` auf. `main` blieb unverändert.
 [Quickstart und Befehle](../../robots/conti/README.md) ·
-[GitHub-Issues](https://github.com/anton-seifert/LAMA_ITW/issues)
+[GitHub-Issues](https://github.com/anton-seifert/LAMA_ITW/issues) ·
+[Übergabe](conti-uebergabe-2026-12-24.md)
 
 ## Was funktioniert
 
@@ -20,7 +21,7 @@ gepusht. Der Branch baut auf `codex/parametric-continuum` auf. `main` blieb unve
 
 ## Was geprüft wurde
 
-- **76/76 automatisierte Tests bestanden.** PPO-Smoke-Test mit zwei Workern, 24 Transitions, zwei Validierungen und Checkpoint-Reload. Alle 20 Diagnosefälle liefen ohne Reset-Fehler. Das ist ein Funktionstest. Die Policy wurde nicht ausgelernt.
+- **80/80 automatisierte Tests bestanden** auf [db0835d](https://github.com/anton-seifert/LAMA_ITW/commit/db0835dba3b5e2f06ecf3441100878afd97acc83). PPO-Smoke-Test mit zwei Workern, 24 Transitions, zwei Validierungen und Checkpoint-Reload. Alle 20 Diagnosefälle liefen ohne Reset-Fehler. Das Budget von acht Actions pro Episode reicht nicht für 50 Halteintervalle. Die Policy wurde nicht ausgelernt.
 - **288/288 Starts** im nominalen und im Spring-Modell eingeschwungen. Größte Drift in den folgenden 100 ms bei konstantem Moment **0,757 mm**.
 - **1.000/1.000 Start- und Zielzustände** der neuen 500 Fälle reproduziert, maximale Drift **0,706 mm**. Die alte Suite bleibt für ältere Runs erhalten. Nur 107 ihrer 500 gespeicherten Ziele ließen sich mit denselben Momenten im korrigierten Modell auf 5 cm genau reproduzieren.
 - **Kein Policy-Score auf den 500 Fällen.** Der Abschlusstest bleibt bis zum fertigen Training reserviert. 316 Ziele liegen außerhalb des geometrischen Trainingsbereichs. Der Bericht weist die Teilgruppen separat aus. [Messwerte und Grenzen](conti-static-reset.md)
@@ -46,9 +47,9 @@ Motorgrenzwert beträgt 4,6 N·m. Auch das Reward-Gewicht 100, die Dämpfung und
 die Kompression von 10 mm pro Modul unter 500 g sind Annahmen. IMU-Montage,
 Homing, CAN-Timing und ein Vergleich der Observation Spaces stehen aus.
 
-**#21 bleibt zurückgestellt.** Continuous Tracking und Curriculum Learning
-folgen erst nach der statischen Aufgabe. Die 15 Issues #7–#21 bleiben bis zur
-Abnahme offen.
+**GitHub-Stand am 25.12.** 12 von 15 Issues sind als erledigt geschlossen.
+Offen sind der Radiusvergleich in #13, der Hardwareabgleich in #19 und
+das zurückgestellte Sequential Tracking mit Curriculum Learning in #21.
 
 Beim Wechsel auf einen älteren Branch vorher die lokale
 `robots/conti/config.py` sichern. Ältere Branches führen diese Datei noch in Git.
