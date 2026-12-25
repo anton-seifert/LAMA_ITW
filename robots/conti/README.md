@@ -4,7 +4,7 @@ Alle Befehle ab Repo-Root. Für eine neue Installation zuerst das
 [Setup mit Python 3.12](../../README.md#setup) ausführen.
 
 [Startposen und Tests](#startposen-und-tests) · [Viewer und Timeline](#einen-run-ansehen) ·
-[Einzelfall](#einzelne-fälle-prüfen) · [Ergebnisse](#dateien-und-config) ·
+[Tests im Viewer](#tests-im-viewer) · [Einzelfall](#einzelne-fälle-prüfen) · [Ergebnisse](#dateien-und-config) ·
 [Übergabe](../../docs/experiments/conti-uebergabe-2026-12-24.md)
 
 ## Training mit W&B und Abschlusstest
@@ -146,18 +146,56 @@ Der Peak-Button springt zur größten absoluten Drehmomentänderung. Schritt 0 i
 die eingeschwungene Startpose. Beim Spulen läuft keine neue Simulation.
 `trajectory.npz` enthält die Messwerte und MuJoCo-Zustände ab Reset.
 
-## Einzelne Fälle prüfen
+## Tests im Viewer
 
 Für Entwicklung und Fehlersuche gibt es **20 separate Diagnosefälle** für
 Nominal- und Spring-Modell. Die Diagnose-JSON wird aus der lokalen Modell-Config
 erstellt. Sie muss zur Physik des Checkpoints passen.
 
+`--replay-case` öffnet direkt den MuJoCo-Viewer. `--speed 0.25` spielt den
+Fall mit Viertelgeschwindigkeit ab, `0.5` mit halber Geschwindigkeit und
+`1` in Echtzeit, soweit die Hardware mitkommt. Kein Videoexport nötig.
+
 ```bash
+source .venv/bin/activate
 read -rp 'Run-Zeitstempel eingeben: ' RUN
 DIAG="$(mktemp -d)/conti-diagnostics.json"
 python -m robots.conti.diagnostics --output "$DIAG"
 
-# Bericht für genau Fall 7, Lastwechsel von +X nach −X
+# Fall 7, Lastwechsel von +X nach −X
+python -m robots.conti.testing --timestamp "$RUN" --cases "$DIAG" --replay-case 7 --speed 0.25
+```
+
+**Alle 20 nacheinander** im selben Terminal starten. Für eine Auswahl
+`{1..20}` durch z. B. `7 8 15 16` ersetzen. Jeder Fall öffnet ein neues
+Fenster. Fenster schließen überspringt den Rest des Falls, Strg+C im
+Terminal beendet die Schleife.
+
+```bash
+for ID in {1..20}; do
+    echo "Diagnosefall $ID"
+    python -m robots.conti.testing --timestamp "$RUN" --cases "$DIAG" --replay-case "$ID" --speed 0.5 || break
+done
+```
+
+Im Viewer ist das Tempo pro Aufruf fest. Für **Speed-Slider, Pause und
+Zurückspulen** mit [`--mode timeline`](#einzelne-fälle-prüfen) die interaktive
+HTML-Datei erzeugen. Eine Smoke-Episode hat höchstens acht Schritte (80 ms). Mit
+`--speed 0.02` dauern diese acht Schritte etwa vier Sekunden.
+
+Ohne `--cases "$DIAG"` beziehen sich die IDs auf die 500 Abschlusstests
+(0–499). Für einen bereits abgeschlossenen Run zeigt dieser Befehl Fall 42.
+
+```bash
+python -m robots.conti.testing --timestamp "$RUN" --replay-case 42 --speed 0.25
+```
+
+## Einzelne Fälle prüfen
+
+Im selben Terminal mit `RUN` und `DIAG` aus [Tests im Viewer](#tests-im-viewer).
+
+```bash
+# Bericht für genau Diagnosefall 7
 python -m robots.conti.testing --timestamp "$RUN" --cases "$DIAG" --case-id 7
 
 # Genau denselben Fall als interaktive Timeline ausgeben

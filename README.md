@@ -36,7 +36,7 @@ python -m robots.conti.run --smoke
 ```
 
 [Start poses, XML and regression tests](robots/conti/README.md#startposen-und-tests) ·
-[Replay a single case](robots/conti/README.md#einzelne-fälle-prüfen) ·
+[Watch test cases at a chosen speed](robots/conti/README.md#tests-im-viewer) ·
 [Training with W&B](robots/conti/README.md#training-mit-wb-und-abschlusstest) ·
 [Handover](docs/experiments/conti-uebergabe-2026-12-24.md)
 
