@@ -1,7 +1,33 @@
 # Conti starten
 
-Alle Befehle ab Repo-Root. Für eine neue Installation zuerst das
-[Setup mit Python 3.12](../../README.md#setup) ausführen.
+## Shortcuts
+
+In der aktiven Projektumgebung direkt eingeben. Im neuen Terminal genügt
+`source .venv/bin/activate` im Repo-Root.
+
+| Befehl | Funktion |
+| --- | --- |
+| `rr` oder `RR` | Neuesten vollständigen Checkpoint auswählen und Pfad anzeigen |
+| `rr 20261224-224230-smoke` | Bestimmten Run per Zeitstempel wählen, hier ein Beispiel |
+| `speed 05` · `speed 1` | Standardtempo auf 0,5× oder 1× setzen. `speed` zeigt den aktuellen Wert |
+| `diagnostics` · `diagnostics 05` | Alle 20 Diagnosefälle in einem MuJoCo-Fenster |
+| `dia 12` · `dia 12 05` | Diagnosefall 12 als interaktive Browser-Timeline mit Drehmomentkurven |
+| `score` | 500 Abschlusstests ohne Viewer, mit lokalem Bericht |
+| `tests` · `tests 05` | Dieselben 500 Fälle im Viewer mit Bericht |
+| `train` | Training mit W&B, Validierung und anschließendem Abschlusstest |
+| `train --smoke` | Kurzer Pipeline-Check ohne W&B und Abschlusstest |
+
+`05` = 0,5×, `025` = 0,25×, `2` = 2×. Auch `0.5` und `0,5` funktionieren.
+Ein angehängtes Tempo gilt nur für diesen Aufruf. Run und Standardtempo
+gelten pro Terminal-Sitzung. Ohne Auswahl gilt der neueste vollständige
+Checkpoint unter `logs/conti` (auch Smoke-Runs). Nach einem neuen Training
+mit `rr` zur neuesten Version wechseln. Nur eigene oder vertrauenswürdige
+Checkpoints in diesen Ordner legen.
+
+**Einrichtung** · Bei frischem [Setup](../../README.md#setup) werden die
+Shortcuts automatisch installiert. In einer älteren aktiven Umgebung einmal
+`python -m pip install -e .` ab Repo-Root ausführen. Für Online-Training
+einmal `wandb login`. Alle langen Befehle unten funktionieren weiterhin.
 
 [Startposen und Tests](#startposen-und-tests) · [Viewer und Timeline](#einen-run-ansehen) ·
 [Tests im Viewer](#tests-im-viewer) · [Einzelfall](#einzelne-fälle-prüfen) · [Ergebnisse](#dateien-und-config) ·
@@ -148,53 +174,36 @@ die eingeschwungene Startpose. Beim Spulen läuft keine neue Simulation.
 
 ## Tests im Viewer
 
-Für Entwicklung und Fehlersuche gibt es **20 separate Diagnosefälle** für
-Nominal- und Spring-Modell. Die Diagnose-JSON wird aus der lokalen Modell-Config
-erstellt. Sie muss zur Physik des Checkpoints passen.
+`diagnostics` zeigt die 20 Diagnosefälle (IDs 1–20) mit der XML und Config des
+gewählten Checkpoints. Die Fälle sind für das Nominal- und Spring-Modell
+kalibriert. `tests` zeigt die 500 festen Abschlusstests (IDs 0–499).
+Fallnummer, ID und Tempo stehen im Viewer. Beim Schließen endet die Serie.
+Bereits abgeschlossene Fälle stehen im Teilbericht. Der gerade laufende
+Fall zählt nicht. Beide Befehle nutzen denselben Evaluator wie `score`.
 
-`--replay-case` öffnet direkt den MuJoCo-Viewer. `--speed 0.25` spielt den
-Fall mit Viertelgeschwindigkeit ab, `0.5` mit halber Geschwindigkeit und
-`1` in Echtzeit, soweit die Hardware mitkommt. Kein Videoexport nötig.
+Das Tempo bleibt pro Aufruf fest. Für Speed-Slider, Pause und Zurückspulen
+öffnet `dia 12 05` die [Timeline](#einen-run-ansehen) für Diagnosefall 12
+mit halbem Tempo. Ohne Desktop steht der HTML-Pfad im Terminal. Eine
+Smoke-Episode dauert höchstens 80 ms. Mit `diagnostics 002` sind das bis
+zu vier Sekunden pro Fall.
+
+## Einzelne Fälle prüfen
+
+Für frei gewählte JSON-Dateien oder genau einen Fall im nativen Viewer
+stehen die langen Befehle zur Verfügung. Hier erzeugt die lokale Config
+die Diagnosefälle. Sie muss zur Physik des Checkpoints passen.
 
 ```bash
-source .venv/bin/activate
 read -rp 'Run-Zeitstempel eingeben: ' RUN
 DIAG="$(mktemp -d)/conti-diagnostics.json"
 python -m robots.conti.diagnostics --output "$DIAG"
 
-# Fall 7, Lastwechsel von +X nach −X
+# Diagnosefall 7 im Viewer, Lastwechsel von +X nach −X
 python -m robots.conti.testing --timestamp "$RUN" --cases "$DIAG" --replay-case 7 --speed 0.25
-```
 
-**Alle 20 nacheinander** im selben Terminal starten. Für eine Auswahl
-`{1..20}` durch z. B. `7 8 15 16` ersetzen. Jeder Fall öffnet ein neues
-Fenster. Fenster schließen überspringt den Rest des Falls, Strg+C im
-Terminal beendet die Schleife.
-
-```bash
-for ID in {1..20}; do
-    echo "Diagnosefall $ID"
-    python -m robots.conti.testing --timestamp "$RUN" --cases "$DIAG" --replay-case "$ID" --speed 0.5 || break
-done
-```
-
-Im Viewer ist das Tempo pro Aufruf fest. Für **Speed-Slider, Pause und
-Zurückspulen** mit [`--mode timeline`](#einzelne-fälle-prüfen) die interaktive
-HTML-Datei erzeugen. Eine Smoke-Episode hat höchstens acht Schritte (80 ms). Mit
-`--speed 0.02` dauern diese acht Schritte etwa vier Sekunden.
-
-Ohne `--cases "$DIAG"` beziehen sich die IDs auf die 500 Abschlusstests
-(0–499). Für einen bereits abgeschlossenen Run zeigt dieser Befehl Fall 42.
-
-```bash
+# Fall 42 aus dem Abschlusstest im Viewer
 python -m robots.conti.testing --timestamp "$RUN" --replay-case 42 --speed 0.25
-```
 
-## Einzelne Fälle prüfen
-
-Im selben Terminal mit `RUN` und `DIAG` aus [Tests im Viewer](#tests-im-viewer).
-
-```bash
 # Bericht für genau Diagnosefall 7
 python -m robots.conti.testing --timestamp "$RUN" --cases "$DIAG" --case-id 7
 

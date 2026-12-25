@@ -42,7 +42,7 @@ def select_cases(suite, case_id=None, limit=None):
     return cases[:limit]
 
 
-def evaluate_case(model, env, case, config):
+def evaluate_case(model, env, case, config, playback=None):
     """Report a reset failure against its original ID, never a replacement start."""
     row = {"case_id": case["case_id"], "seed": case["seed"], "name": case.get("name", ""),
            "negative_test": case.get("negative_test", False), "reset_failure": "",
@@ -65,7 +65,12 @@ def evaluate_case(model, env, case, config):
     peak_angles = None
     target_radius = np.linalg.norm(case["target_pos"])
     try:
-        for step, (reward, info) in enumerate(episode(model, env, case), 1):
+        for reward, info in episode(model, env, case, include_reset=playback is not None):
+            step = info["steps_passed"]
+            if playback is not None:
+                playback.show(step)
+                if step == 0:
+                    continue  # Show the settled start without scoring it as an action.
             distance = float(info["distance"])
             total += reward
             distance_sum += distance
@@ -147,7 +152,7 @@ def summarize(rows, suite, cases_path, model_path):
 
 
 def test(general_config=None, timestamp=None, trained_model_path=None,
-         cases_path=None, limit=None, case_id=None):
+         cases_path=None, limit=None, case_id=None, *, viewer_speed=None):
     """Save selected cases, episode CSV, summary and failures in a fresh report."""
     lookup = general_config
     if lookup is None:
@@ -159,8 +164,22 @@ def test(general_config=None, timestamp=None, trained_model_path=None,
     cases = select_cases(suite, case_id, limit)
     rows = []
     with open_policy(model_path, config) as (model, env):
-        for case in cases:
-            rows.append(evaluate_case(model, env, case, config))
+        for index, case in enumerate(cases, 1):
+            if viewer_speed is None:
+                rows.append(evaluate_case(model, env, case, config))
+            else:
+                from robots.conti.replay import ViewerClosed, ViewerPlayback
+                label = f"{index}/{len(cases)}  ID {case['case_id']}  {case.get('name', '')}".strip()
+                print(label, flush=True)
+                playback = ViewerPlayback(env.venv.envs[0].unwrapped, viewer_speed, label)
+                try:
+                    rows.append(evaluate_case(model, env, case, config, playback))
+                except ViewerClosed:
+                    print(f"Viewer closed after {len(rows)}/{len(cases)} cases. No complete score.")
+                    if not rows:
+                        return None
+                    cases = cases[:len(rows)]
+                    break
             if len(rows) % 50 == 0 or len(rows) == len(cases):
                 print(f"Evaluated {len(rows)}/{len(cases)} cases", flush=True)
 

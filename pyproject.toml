@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lama-itw"
+version = "0.1.0"
+description = "Local shortcuts for the LAMA_ITW MuJoCo workspace"
+requires-python = ">=3.11"
+
+[project.scripts]
+rr = "robots.conti.shortcuts:cli"
+RR = "robots.conti.shortcuts:cli"
+speed = "robots.conti.shortcuts:cli"
+diagnostics = "robots.conti.shortcuts:cli"
+dia = "robots.conti.shortcuts:cli"
+tests = "robots.conti.shortcuts:cli"
+score = "robots.conti.shortcuts:cli"
+train = "robots.conti.run:cli"
+
+[tool.setuptools.packages.find]
+include = ["robots", "robots.*", "shared"]
+namespaces = false

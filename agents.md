@@ -18,6 +18,11 @@ Start with robots/conti/README.md for the continuum pipeline, current
 observation/action contracts, and behavior follow-ups. Keep fixes to the
 remaining RL/API issues separate from structural cleanup.
 
+Conti terminal commands are editable-install entry points in pyproject.toml.
+Keep score and the watched suites on the same evaluator. The diagnostic
+shortcuts use the saved checkpoint for target generation. Session choices
+are local to logs/conti/.shortcuts/. Leave the shell builtin test intact.
+
 Continuum outputs use logs/conti/<timestamp>/{checkpoint,results,tracking}/.
 Initialize ignored config.py with python -m robots.conti.settings. Keep
 config_template.py and config_baseline.py separate. Tests use the baseline.

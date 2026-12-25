@@ -2,6 +2,23 @@
 
 Robotics with reinforcement learning in MuJoCo: 2DOF, 3DOF, and an experimental continuum robot.
 
+## [Conti shortcuts](robots/conti/README.md#shortcuts)
+
+Activate the project environment with `source .venv/bin/activate`. For an
+existing installation, run `python -m pip install -e .` once from this directory.
+
+| Command | Action |
+| --- | --- |
+| `rr` · `rr TIMESTAMP` | Select the latest complete checkpoint or a specific run |
+| `speed 05` · `speed 1` | Set half speed or real time for this terminal |
+| `diagnostics` · `diagnostics 05` | Watch all 20 diagnostic cases in one viewer |
+| `dia 12` · `dia 12 05` | Open the interactive timeline for diagnostic case 12 |
+| `score` | Run the final 500 cases without a viewer |
+| `tests` · `tests 05` | Watch the final 500 cases and save a report |
+| `train` · `train --smoke` | Start training with W&B and final evaluation, or run a short offline check |
+
+A trailing speed applies once. `05` means 0.5× and `025` means 0.25×.
+
 ## Setup
 
 Use Python 3.12. Run the commands below from the repository root.

@@ -6,6 +6,7 @@ __pycache__/
 # Virtuelle Umgebungen (WICHTIG!)
 .venv/
 venv/
+*.egg-info/
 env/
 
 # VS Code Settings
