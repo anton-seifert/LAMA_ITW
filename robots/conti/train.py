@@ -61,7 +61,7 @@ def _make_envs(config, count, *, training):
 def _evaluation_callback(eval_env, config, checkpoint_dir, run):
     """Stop after stalled evaluations; save normalization with each best policy."""
     return ValidationCallback(
-        eval_env, run=run,
+        eval_env, run=run, monitor_run=checkpoint_dir.parent,
         fixed_seed=1111 if config.get("arm_profile") else None,
         best_model_save_path=str(checkpoint_dir),
         log_path=str(output_path(config, "validation")),

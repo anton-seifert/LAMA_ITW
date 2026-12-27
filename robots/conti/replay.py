@@ -81,7 +81,7 @@ def replay(model_path, case=None, mode="human", speed=1.0):
         report = result_directory(model_path, "replay")
         if mode == "timeline":
             from robots.conti.timeline import Timeline
-            timeline = Timeline(robot, case, speed)
+            timeline = Timeline(robot, case, speed, config)
             robot.render_mode = "rgb_array"
         elif mode == "video":
             import imageio.v2 as imageio
@@ -89,14 +89,14 @@ def replay(model_path, case=None, mode="human", speed=1.0):
             robot.render_mode = "rgb_array"
         else:
             playback = ViewerPlayback(robot, speed)
-        for _, info in episode(model, env, case, include_reset=mode == "timeline"):
+        for reward, info in episode(model, env, case, include_reset=mode == "timeline"):
             step = info["steps_passed"]
             times.append(step * dt)
             torque.append(info["motor_torque_nm"])
             delta.append(info["delta_torque_nm"])
             distance.append(info["distance"])
             if mode == "timeline":
-                timeline.capture(robot)
+                timeline.capture(robot, reward, info)
             elif mode == "video":
                 writer.append_data(robot.render())
             else:

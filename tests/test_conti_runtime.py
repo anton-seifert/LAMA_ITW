@@ -74,17 +74,19 @@ class ContiRuntimeTests(unittest.TestCase):
     def test_timeline_contains_reset_and_final_pose_from_one_rollout(self):
         from robots.conti.timeline import Timeline
 
-        env = make_envs(dict(get_config(), max_steps=3))
+        config = dict(get_config(), max_steps=3, energy_reward=2)
+        env = make_envs(config)
         self.addCleanup(env.close)
         robot = env.venv.envs[0].unwrapped
         robot.render = Mock(return_value=np.full((12, 16, 3), 70, dtype=np.uint8))
         policy = Mock()
         policy.predict.side_effect = [(np.full(4, value), None) for value in (0., .5, -.5)]
-        timeline = Timeline(robot, CASE, .25)
-        rows = []
-        for _, info in episode(policy, env, CASE, include_reset=True):
+        timeline = Timeline(robot, CASE, .25, config)
+        rows, rewards = [], []
+        for reward, info in episode(policy, env, CASE, include_reset=True):
             rows.append(info)
-            timeline.capture(robot)
+            rewards.append(reward)
+            timeline.capture(robot, reward, info)
         self.assertEqual(policy.predict.call_count, 3)
         self.assertEqual(robot.render.call_count, 4)
         self.assertEqual([r["steps_passed"] for r in rows], list(range(4)))
@@ -98,11 +100,25 @@ class ContiRuntimeTests(unittest.TestCase):
             self.assertEqual(len(trace["frames"]), 4)
             self.assertEqual(trace["caseId"], 42)
             self.assertEqual(trace["speed"], .25)
+            self.assertIn('<details id="rewards"', html)
+            self.assertEqual(trace["weights"]["energy_reward"], 2)
+            names = trace["reward_names"]
+            self.assertEqual(set(names), set(rows[1]["rewards"]))
+            self.assertEqual(set(names), set(trace["weights"]))
+            self.assertTrue(any(row["rewards"]["energy_reward"] for row in rows[1:]))
+            np.testing.assert_array_equal(trace["reward_components"][0], np.zeros(len(names)))
+            np.testing.assert_array_equal(trace["reward"], rewards)
+            np.testing.assert_array_equal(trace["episode_return"], np.cumsum(rewards))
+            for i, row in enumerate(rows[1:], 1):
+                self.assertEqual(dict(zip(names, trace["reward_components"][i])), row["rewards"])
+                self.assertAlmostEqual(sum(trace["reward_components"][i]), rewards[i])
             np.testing.assert_array_equal(trace["torque_nm"][0], CASE["start_torque"])
             np.testing.assert_array_equal(trace["delta_nm"][0], np.zeros(4))
             np.testing.assert_allclose(np.diff(trace["torque_nm"], axis=0), trace["delta_nm"][1:])
             data = mujoco.MjData(robot.model)
             with np.load(path / "trajectory.npz") as saved:
+                for key in ("reward", "reward_components", "episode_return", "reward_names"):
+                    np.testing.assert_array_equal(saved[key], trace[key])
                 # Restore out of order. Seeking never invokes reset() or predict().
                 for step in (3, 0, 2, 1):
                     mujoco.mj_setState(robot.model, data, saved["state"][step], int(saved["state_spec"]))

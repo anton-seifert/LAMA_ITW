@@ -14,6 +14,19 @@ from threading import Lock
 _DIR = Path(__file__).resolve().parent
 _LOAD_LOCK = Lock()
 
+# Environment contribution → local weight. Keep the historical checkpoint keys.
+REWARD_WEIGHTS = {
+    "distance_reward": "distance_reward",
+    "in_range_reward": "in_range_reward",
+    "goal_reward": "goal_reward",
+    "truncated_distance": "truncated_distance_reward",
+    "floor_crash_reward": "crash_reward",
+    "floor_distance": "floor_distance_reward",
+    "bending_reward": "bending_reward_weight",
+    "energy_reward": "energy_reward",
+    "singularity_reward": "singularity_reward_factor",
+}
+
 
 def _initialize(template: Path, local: Path):
     if local.exists():
@@ -67,6 +80,12 @@ def get_config():
 
 
 if __name__ == "__main__":
-    argparse.ArgumentParser(description=__doc__).parse_args()
-    get_config()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rewards", action="store_true", help="List local weights and their replay keys.")
+    args = parser.parse_args()
+    config = get_config()
     print(f"Local Conti config: {_DIR / 'config.py'}")
+    if args.rewards:
+        print(f"{'Config':<28} {'Weight':>10}   Replay")
+        for name, key in REWARD_WEIGHTS.items():
+            print(f"{key:<28} {config[key]:>10g}   {name}")

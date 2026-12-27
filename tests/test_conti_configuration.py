@@ -1,8 +1,11 @@
 """Local configuration setup must preserve personal experiments across updates."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 import runpy
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -28,6 +31,20 @@ class ConfigurationTests(unittest.TestCase):
         self.baseline = self.root / "config_baseline.py"
         self.baseline.write_bytes(_TEMPLATE.replace(b"42", b"77"))
         self.enterContext(patch.object(settings, "_DIR", self.root))
+
+    def test_reward_summary_uses_local_values_and_preserves_the_file(self):
+        from robots.conti import config_template
+
+        source = Path(config_template.__file__).read_bytes()
+        self.template.write_bytes(source)
+        self.local.write_bytes(source + b'\nSettings["crash_reward"] = 123.5\n')
+        original = self.local.read_bytes()
+        module = self.root / "settings.py"
+        module.write_bytes(Path(settings.__file__).read_bytes())
+        with patch.object(sys, "argv", ["settings.py", "--rewards"]), redirect_stdout(StringIO()) as output:
+            runpy.run_path(str(module), run_name="__main__")
+        self.assertRegex(output.getvalue(), r"crash_reward\s+123\.5\s+floor_crash_reward")
+        self.assertEqual(self.local.read_bytes(), original)
 
     def test_import_has_no_side_effect_and_first_use_copies_verbatim(self):
         module = self.root / "settings.py"

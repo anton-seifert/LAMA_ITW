@@ -3,11 +3,14 @@
 import hashlib
 import json
 from pathlib import Path
+import warnings
 import xml.etree.ElementTree as ET
 
 import mujoco
 from stable_baselines3.common.callbacks import EvalCallback
 import wandb
+
+from robots.conti.monitor import write_tables
 
 
 def _robot_parameters(snapshot: Path, config: dict):
@@ -79,12 +82,25 @@ def log_test_summary(run, summary):
 class ValidationCallback(EvalCallback):
     """Reuse SB3's terminal success flags across all validation workers."""
 
-    def __init__(self, *args, run=None, fixed_seed=None, **kwargs):
+    def __init__(self, *args, run=None, fixed_seed=None, monitor_run=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.run = run
         self.fixed_seed = fixed_seed
+        self.monitor_run = monitor_run
         if run is not None and not run.disabled:
             run.define_metric("validation/success_rate", step_metric="validation/transitions")
+
+    def _refresh_tables(self):
+        if self.monitor_run is not None:
+            try:
+                write_tables(self.monitor_run)
+            except Exception as error:
+                # A damaged monitor or unreadable report must not stop training.
+                warnings.warn(f"Could not format Conti monitors: {error}")
+
+    def _on_training_end(self):
+        super()._on_training_end()
+        self._refresh_tables()  # Include episodes completed after the last validation.
 
     def _on_step(self):
         evaluating = self.eval_freq > 0 and self.n_calls % self.eval_freq == 0
@@ -100,4 +116,5 @@ class ValidationCallback(EvalCallback):
                     "validation/success_rate": float(sum(successes) / len(successes)),
                     "validation/transitions": self.num_timesteps,
                 })
+            self._refresh_tables()
         return keep_training

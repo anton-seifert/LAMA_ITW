@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
 
-from robots.conti import shortcuts, testing
+from robots.conti import shortcuts, testing, view
 from robots.conti.config_baseline import get_config
 from robots.conti.replay import ViewerPlayback
 from robots.conti.runtime import make_envs, record_checkpoint
@@ -79,6 +79,40 @@ class ShortcutTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.invoke("rr", "20261224-120003")
             self.assertIn("120001", (self.root / "state/run").read_text())
+
+    def test_interactive_model_uses_local_trial_and_selected_checkpoint_without_policy(self):
+        local = dict(get_config(), max_control_torque_nm=.033, pulley_radius_m=.02)
+        with patch("robots.conti.settings.get_config", return_value=local), \
+                patch("robots.conti.runtime.open_policy") as policy, \
+                patch("mujoco.viewer.launch") as launch:
+            with patch.object(sys, "argv", ["conti-view"]):
+                view.cli()
+            model, data = launch.call_args.args
+            np.testing.assert_array_equal(model.actuator_ctrlrange[:, 1], .033)
+            np.testing.assert_array_equal(model.actuator_gear[:, 0], -50.)
+            self.assertFalse(data.ctrl.any())
+            with patch.object(sys, "argv", ["conti-view", "--arm"]):
+                view.cli()
+            trial = launch.call_args.args[0]
+            np.testing.assert_array_equal(trial.actuator_ctrlrange[:, 1], .01)
+            self.assertAlmostEqual(trial.opt.timestep, .0001)
+            saved = self.root / "checkpoint/best_model.zip"
+            with patch.object(shortcuts, "select_run", return_value=saved), \
+                    patch("robots.conti.runtime.load_checkpoint_config", return_value=get_config()) as load:
+                self.invoke("rr")
+                with patch.object(sys, "argv", ["conti-view", "--run"]):
+                    view.cli()
+                load.assert_called_once_with(saved)
+            np.testing.assert_array_equal(launch.call_args.args[0].actuator_ctrlrange[:, 1], .1)
+            policy.assert_not_called()
+            self.assertEqual(launch.call_count, 3)
+
+    def test_interactive_view_refuses_a_missing_display(self):
+        with patch.object(sys, "argv", ["conti-view"]), patch.dict(os.environ, {}, clear=True), \
+                patch("shared.viewer.sys.platform", "linux"), patch("mujoco.viewer.launch") as launch:
+            with self.assertRaises(SystemExit):
+                view.cli()
+            launch.assert_not_called()
 
     def test_single_diagnostic_opens_case_timeline_using_saved_config(self):
         case = {"case_id": 12}
