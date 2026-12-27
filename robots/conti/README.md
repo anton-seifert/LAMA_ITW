@@ -7,9 +7,11 @@ In der aktiven Projektumgebung direkt eingeben. Im neuen Terminal genügt
 
 | Befehl | Funktion |
 | --- | --- |
-| `conti-view` | Lokales Modell direkt in MuJoCo einstellen, ohne Policy oder Training |
-| `conti-view --arm` | Dasselbe Fünf-Modul-Modell wie bei `train --arm` öffnen |
-| `conti-view --run` | Modell und Motorgrenzen des mit `rr` gewählten Runs öffnen |
+| `model` | Modell wählen und ohne Policy im MuJoCo-Viewer öffnen. `model -l` zeigt nur die Liste |
+| `model 1` | Parametrischer Versuchsarm wie bei `train --arm` |
+| `model 2` | Modell und Motorgrenzen aus der lokalen Config |
+| `model run` | Gespeichertes Modell des mit `rr` gewählten Runs |
+| `model datei.xml` | Eigene XML mit den darin gespeicherten Motorgrenzen öffnen |
 | `python -m robots.conti.settings --rewards` | Lokale Reward-Gewichte und zugehörige Replay-Namen anzeigen |
 | `rr` oder `RR` | Neuesten vollständigen Checkpoint auswählen und Pfad anzeigen |
 | `rr 20261224-224230-smoke` | Bestimmten Run per Zeitstempel wählen, hier ein Beispiel |
@@ -24,11 +26,17 @@ In der aktiven Projektumgebung direkt eingeben. Im neuen Terminal genügt
 | `train --arm` | Langes Training des Versuchsprofils mit W&B und lokalem Trainingsbudget |
 | `train --arm --smoke --imu-boundary 3` | Zwei IMUs an Spitze und Ende von Modul 3 testen |
 
+**Modell auswählen** · Die ersten beiden Nummern bleiben fest. Danach folgen
+Runs mit Checkpoint (neueste zuerst) und generierte XMLs aus `assets/`.
+Nummern ab 3 können sich ändern. Die Auswahl verändert weder `rr` noch
+die Trainings-Config. Mit Enter ohne Eingabe abbrechen. Die bisherigen
+Befehle `conti-view`, `conti-view --arm` und `conti-view --run` bleiben gültig.
+
 **Zum Abgleichen mit dem echten Roboter** im MuJoCo-Viewer rechts unter
 **Control** die vier Sollmomente in N·m einstellen. Die Reihenfolge ist
 `+X`, `+Y`, `−X`, `−Y`. Änderungen gelten nur im Fenster. Nach Änderungen an XML
-oder Config den Viewer neu starten. Ohne installierten Shortcut funktioniert
-`python -m robots.conti.view` mit denselben Optionen.
+oder Config den Viewer neu starten. Ohne installierten Shortcut öffnet
+`python -m robots.conti.view --arm` den parametrischen Versuchsarm.
 
 **Logs lesen** · Unter `tracking/monitor_logs/` enthalten [`check.txt` und
 `train.txt`](#monitor-logs-lesen) ausgerichtete Spalten und eine Leerzeile je Validierung.

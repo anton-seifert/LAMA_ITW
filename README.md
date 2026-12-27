@@ -9,6 +9,7 @@ existing installation, run `python -m pip install -e .` once from this directory
 
 | Command | Action |
 | --- | --- |
+| `model` · `model 1` · `model run` | Choose a model, inspect the parametric arm or view the selected run without a policy |
 | `rr` · `rr TIMESTAMP` | Select the latest complete checkpoint or a specific run |
 | `speed 05` · `speed 1` | Set half speed or real time for this terminal |
 | `diagnostics` · `diagnostics 05` | Watch all 20 diagnostic cases in one viewer |

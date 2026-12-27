@@ -22,8 +22,9 @@ Conti terminal commands are editable-install entry points in pyproject.toml.
 Keep score and the watched suites on the same evaluator. The diagnostic
 shortcuts use the saved checkpoint for target generation. Session choices
 are local to logs/conti/.shortcuts/. Leave the shell builtin test intact.
-Use conti-view for policy-free inspection. Its --arm and --run modes use
-the trial and selected checkpoint respectively. Keep the SB3 monitor CSVs
+Use model for policy-free inspection. Keep model 1 (arm) and model 2
+(local config) stable. Inspecting a run must not change rr. Keep the
+conti-view flags for existing scripts. Keep the SB3 monitor CSVs
 intact. robots.conti.monitor derives check.txt and train.txt from them and
 validation/evaluations.npz. Timeline rewards include the raw per-step
 contributions and undiscounted return with a zero row for the reset.
