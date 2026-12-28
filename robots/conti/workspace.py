@@ -1,6 +1,7 @@
 """Measure, identify, validate, and display split-free continuum workspaces."""
 
 import argparse
+import base64
 import hashlib
 import json
 from concurrent.futures import ProcessPoolExecutor
@@ -10,6 +11,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 
 from robots.conti.arm import arm_config
+from robots.conti import workspace_artifact
 from robots.conti.config_baseline import get_config
 from robots.conti.env import RobotWorldEnv
 from robots.conti.model_generator import RobotParameters, generate_xml
@@ -74,7 +76,7 @@ def _check_starts(work, cfg):
     grid = work["grid"]
     edge = grid["edge_m"]
     origin = np.asarray(grid["origin_m"], dtype=float)
-    cells = work["occupancy"]["measured_cells"]
+    cells = workspace_artifact.workspace_cells(work)
     for offset in range(0, len(cells), 1024):
         chunk = np.asarray(cells[offset:offset+1024], dtype=float)
         centres = origin + (chunk + .5) * edge
@@ -158,27 +160,97 @@ def prepare(folder, workers, config=None, bank=None):
 
 def map_data(work, excluded=None):
     work = validate(document(work))
-    cells = work["occupancy"]["measured_cells"]
+    occupancy = work["occupancy"]
+    cells = occupancy["measured_cells"]
     lower = excluded if excluded is not None else work["diagnostics"]["lower_measured_cells"]
     return {
-        "layers": {"measured": cells, "excluded": lower},
+        "layers": {"measured": cells,
+                   "rotated": occupancy.get("rotated_cells", []),
+                   "hull": occupancy.get("hull_cells", []),
+                   "workspace": workspace_artifact.workspace_cells(work),
+                   "excluded": lower},
         "edge_m": work["grid"]["edge_m"],
         "radius_m": work["model"]["radius_m"],
         "samples": work["occupancy"]["provenance"]["sample_count_inside_sphere"],
         "occupied": len(cells),
+        "rotated": len(occupancy.get("rotated_cells", [])),
+        "hull": len(occupancy.get("hull_cells", [])),
+        "workspace": len(workspace_artifact.workspace_cells(work)),
         "total": work["quality"]["geometric_cell_count"],
         "limit": work["model"]["physics"]["max_control_torque_nm"],
         "source_limit": None,
         "below": sum(row["start_tcp_m"][2] < 0 for row in work["starts"]["poses"]),
         "starts": len(work["starts"]["poses"]),
-        "estimated": len(work["occupancy"]["estimated_cells"]),
+        "estimated": len(occupancy.get("rotated_cells", [])) + len(occupancy.get("hull_cells", [])),
         "workspace_id": work["workspace_id"],
+        "layer_provenance": occupancy["provenance"].get("layer_derivation", {}),
+    }
+
+
+def map_data_v2(work):
+    """Encode projected cell layers compactly for the interactive local map."""
+    work = validate(document(work))
+    edge = float(work["grid"]["edge_m"])
+    radius = float(work["model"]["radius_m"])
+    length = float(work["occupancy"]["provenance"].get("layer_derivation", {}).get(
+        "length_reference", {}).get("length_mm", radius * 1000))
+    n = int(np.ceil(length / (edge * 1000)))
+    occupancy = work["occupancy"]
+    final = workspace_artifact.workspace_cells(work)
+    cells_by_layer = {
+        "measured": occupancy["measured_cells"],
+        "rotated": occupancy.get("rotated_cells", []),
+        "hull": occupancy.get("hull_cells", []),
+        "workspace": final,
+    }
+    dimensions = {"radial": (n, n), "signed": (2 * n, n), "top": (2 * n, 2 * n)}
+    layers, counts = {}, {}
+    cell_ids = {}
+    length_m = length / 1000
+    for name, cells in cells_by_layer.items():
+        masks = {view: np.zeros(width * height, dtype=np.uint8)
+                 for view, (width, height) in dimensions.items()}
+        ids = []
+        for cell in cells:
+            if not workspace_artifact._center_inside(cell, edge, length_m):
+                continue
+            x, y, z = ((axis + .5) * edge for axis in cell)
+            rb = int(np.floor(np.hypot(x, y) / edge))
+            zi = int(cell[2])
+            xi, yi = int(cell[0] + n), int(cell[1] + n)
+            ids.append((xi * (2 * n) + yi) * n + zi)
+            if 0 <= rb < n and 0 <= zi < n:
+                masks["radial"][zi * n + rb] = 1
+            if 0 <= xi < 2 * n and 0 <= zi < n:
+                masks["signed"][zi * (2 * n) + xi] = 1
+            if 0 <= xi < 2 * n and 0 <= yi < 2 * n:
+                masks["top"][yi * (2 * n) + xi] = 1
+        layers[name] = {view: base64.b64encode(mask.tobytes()).decode("ascii")
+                        for view, mask in masks.items()}
+        counts[name] = len(cells)
+        cell_ids[name] = np.asarray(ids, dtype=np.int64)
+    union_counts = [0] * (1 << len(cells_by_layer))
+    keys = list(cells_by_layer)
+    for mask in range(1, len(union_counts)):
+        selected = [cell_ids[keys[index]] for index in range(len(keys)) if mask & (1 << index)]
+        union_counts[mask] = int(np.unique(np.concatenate(selected)).size)
+    provenance = occupancy["provenance"].get("layer_derivation", {})
+    return {
+        "n": n, "edge_mm": edge * 1000, "length_mm": length,
+        "model_sha256": work["model"]["model_sha256"], "workspace_id": work["workspace_id"],
+        "sizes": {name: width * height for name, (width, height) in dimensions.items()},
+        "layers": layers, "counts": counts, "union_counts": union_counts, "derivation": provenance,
+        "raw_measured_count": len(occupancy["measured_cells"]),
     }
 
 
 def write_map(folder, work, *, excluded=None, comparisons=()):
-    template = Path(__file__).with_name("workspace_map.html").read_text()
-    data = [map_data(work, excluded), *comparisons]
+    if work.get("schema_version", 1) >= 2:
+        template = Path(__file__).with_name("workspace_layers_map.html").read_text()
+        data = map_data_v2(work)
+    else:
+        template = Path(__file__).with_name("workspace_map.html").read_text()
+        data = [map_data(work, excluded), *comparisons]
     payload = json.dumps(data, allow_nan=False, separators=(",", ":")).replace("<", "\\u003c")
     (Path(folder) / "map.html").write_text(template.replace("WORKSPACE_DATA", payload))
 
@@ -201,11 +273,13 @@ def attach_work(config, work):
     if transfer_info:
         config["workspace_reused_from"] = transfer_info
     workspace_sha = work.get("_legacy_workspace_sha256", work["workspace_id"])
+    cells = workspace_artifact.workspace_cells(work)
     config.update(
         workspace_id=work["workspace_id"], workspace_sha256=workspace_sha,
         voxel_edge_m=work["grid"]["edge_m"], voxel_radius_m=model["radius_m"],
         voxel_algorithm_version=VERSION,
         voxel_sweep_version=work["occupancy"]["provenance"].get("sweep_version", 1),
+        workspace_cell_count=len(cells),
     )
     return work
 

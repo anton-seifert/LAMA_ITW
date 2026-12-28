@@ -70,7 +70,7 @@ def cli():
     parser.add_argument("--prepare-only", action="store_true", help="Resolve the workspace and exit before training.")
     parser.add_argument("--edge-mm", type=float, help="Voxel size in mm (default 10).")
     parser.add_argument("--goal-mm", type=float, help="Override the goal radius in mm (arm default 50).")
-    parser.add_argument("--sweep-workers", type=int, help="Concurrent measurement processes (default 4).")
+    parser.add_argument("--sweep-workers", type=int, help="Concurrent sweep workers (default 1).")
     args = parser.parse_args()
     grid_args = args.edge_mm is not None
     workspace_mode = (args.prepare_only or args.workspace is not None or args.reuse is not None
@@ -87,7 +87,7 @@ def cli():
         os.environ["WANDB_MODE"] = "disabled"
     if args.arm:
         from robots.conti.arm import add_targets, arm_config, pilot_config
-        from robots.conti.arm_workspace import resolve
+        from robots.conti.workspace_pipeline import resolve
         from robots.conti.config_baseline import get_config as baseline
 
         with TemporaryDirectory() as tmp:
@@ -116,10 +116,11 @@ def cli():
                     parser.error("--prepare-only does not run PPO.")
                 work = resolve(config, exact=args.workspace, resweep=args.resweep, reuse=args.reuse,
                                edge_mm=args.edge_mm,
-                               workers=4 if args.sweep_workers is None else args.sweep_workers)
+                               workers=1 if args.sweep_workers is None else args.sweep_workers)
             except (ValueError, OSError, FloatingPointError) as error:
                 parser.error(str(error))
             print(f"[Workspace] {len(work['occupancy']['measured_cells'])} measured cells · "
+                  f"{len(work.get('occupancy', {}).get('workspace_cells', work['occupancy']['measured_cells']))} final cells · "
                   f"{work['grid']['edge_m']*1000:g} mm grid · "
                   f"{1000 * config['goal_distance']:g} mm goal · "
                   f"{config['max_control_torque_nm']:g} N·m per motor", flush=True)
