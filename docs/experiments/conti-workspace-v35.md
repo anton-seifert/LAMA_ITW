@@ -63,7 +63,17 @@ Die aktuellen Workspace-Artefakte, Rohspuren und Karten liegen lokal unter
 Integrationsergebnissen enthalten. Raw-Ordner und Workspace-JSON sind
 gitignored.
 
-**Interaktive Karten** · [10-mm-Workspace](../../logs/conti/experiments/sweep-v3.5-workspace-pipeline-20261229/workspace-10mm.html) · [5-mm-Workspace](../../logs/conti/experiments/sweep-v3.5-workspace-pipeline-20261229/workspace-5mm.html) · [Integrationsdaten](../../logs/conti/experiments/sweep-v3.5-workspace-pipeline-20261229/integration.json) (lokal, gitignored).
+**Lokale Artefakte** · [10-mm-Karte](../../logs/conti/experiments/sweep-v3.5-workspace-pipeline-20261229/workspace-10mm.html) · [10-mm-Workspace JSON](../../logs/conti/experiments/sweep-v3.5-workspace-pipeline-20261229/workspace-10mm.json) · [5-mm-Karte](../../logs/conti/experiments/sweep-v3.5-workspace-pipeline-20261229/workspace-5mm.html) · [5-mm-Workspace JSON](../../logs/conti/experiments/sweep-v3.5-workspace-pipeline-20261229/workspace-5mm.json) · [Validation-Sidecar](../../logs/conti/experiments/sweep-v3.5-workspace-pipeline-20261229/workspace-10mm-splits-seed613.json) · [Integrationsdaten](../../logs/conti/experiments/sweep-v3.5-workspace-pipeline-20261229/integration.json) (lokal, gitignored).
+
+## Validation-Integration
+
+Der Validation-Resolver lud den gespeicherten 10-mm-Workspace mit 135.816
+finalen Zellen, ohne neu zu messen. Der Artefakt-Load dauerte 1,90 s; die
+vollständige Auflösung mit Seed 613, Split-Erzeugung und Anbindung dauerte
+24,13 s. Die reproduzierbare sidecar-Aufteilung ist disjunkt und partitioniert
+alle 135.816 finalen Zellen exakt: 101.864 Training sowie je 8.488 für fixed,
+random, extended und test. Der lokal gespeicherte Split verweist per
+`workspace_id` auf die genaue Karte und bleibt vom Workspace-JSON getrennt.
 
 ```bash
 sweep --force --workers 1
@@ -75,14 +85,14 @@ train --arm --prepare-only
 ```
 
 Die rohe Messung erzeugt nur Messdaten. Hülle und Rotation bleiben getrennte
-Schätzungen; `workspace_cells` darf später von Validation konsumiert werden,
-aber Workspace selbst vergibt keine Training-/Holdout-/Test-Splits. Die
+Schätzungen; Validation konsumiert die deduplizierte finale Schicht
+`workspace_cells`. Workspace selbst vergibt keine Training-/Holdout-/Test-Splits. Die
 Messungen belegen Reichweite, nicht Halten oder Hardware-Sicherheit.
 
-Gezielte Prüfungen: 29 Workspace-/Hull-/Pipeline-/Viewer-/Arm-Workspace-Tests
-bestanden (ein optionaler Referenztest war ohne Umgebungsvariable übersprungen;
-mit `CONTINUM_REFERENCE_ROOT=/home/ant/Coding/LAMA_ITW` liefen alle drei
-Pipeline-Tests einschließlich bitgenauem Tracevergleich). JavaScript der
+Gezielte Prüfungen: 47 Workspace-/Hull-/Pipeline-/Viewer-/Arm-Workspace- und
+Validation-Tests bestanden. Der Loader-Test deckt die ganze finale Zellmenge
+ab; die Pipeline-Prüfung vergleicht TCP und Control bitgenau mit den lokalen
+V3.1/V3.4-Referenzen. JavaScript der
 10-mm- und 5-mm-Karten wurde in Node ausgeführt: Startauswahl, leere Auswahl
 und überlappende Layer lieferten die deduplizierten Summen. `git diff --check`
 ist sauber.
