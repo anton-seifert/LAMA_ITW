@@ -13,6 +13,17 @@ import wandb
 from robots.conti.monitor import write_tables
 
 
+def wandb_config(config):
+    """Keep the voxel algorithm identity while excluding its coordinate payloads."""
+    result = {key: value for key, value in config.items()
+              if key not in ("training_voxels", "voxel_starts")}
+    if "training_voxels" in config:
+        result["training_voxel_count"] = len(config["training_voxels"])
+    if "voxel_starts" in config:
+        result["voxel_start_count"] = len(config["voxel_starts"])
+    return result
+
+
 def _robot_parameters(snapshot: Path, config: dict):
     xml = snapshot.read_bytes()
     root = ET.fromstring(xml)
@@ -47,19 +58,29 @@ def _robot_parameters(snapshot: Path, config: dict):
     }
 
 
-def publish_robot(run, checkpoint_dir: Path, config: dict):
+def publish_robot(run, checkpoint_dir: Path, config: dict, config_file: Path | None = None):
     """Persist the local snapshot first. Online runs must confirm upload before learning."""
     params = _robot_parameters(checkpoint_dir / "robot.xml", config)
     (checkpoint_dir / "parameters.json").write_text(json.dumps(params, indent=2, allow_nan=False) + "\n")
     if run is None or run.disabled:
         return
 
+    if config_file is None:
+        config_file = checkpoint_dir / "wandb-config.json"
+        config_file.write_text(json.dumps(wandb_config(config), indent=2, default=repr) + "\n")
     columns = {f"robot_{key}": params[key] for key in ("model", "xml_sha256", "calibration")}
     for key in ("masses_kg", "bending_stiffness_nm_per_rad", "axial_stiffness_n_per_m"):
         columns[f"robot_{key}"] = params["segments"][key]
+    for key in ("voxel_algorithm_version", "voxel_sweep_version", "workspace_sha256",
+                "training_voxel_count", "voxel_edge_m", "voxel_radius_m", "workspace_seed"):
+        if key in config:
+            columns[key] = config[key]
+    if "training_voxels" in config:
+        columns["training_voxel_count"] = len(config["training_voxels"])
     artifact = wandb.Artifact("conti-robot", type="robot", metadata=columns.copy())
-    for filename in ("robot.xml", "parameters.json", "config.json", "manifest.json"):
+    for filename in ("robot.xml", "parameters.json", "manifest.json"):
         artifact.add_file(str(checkpoint_dir / filename), name=filename)
+    artifact.add_file(str(config_file), name="config.json")
     logged = run.log_artifact(artifact)
     if not run.offline:
         logged.wait()

@@ -6,6 +6,7 @@ Set WANDB_MODE to
 
 import argparse
 from copy import deepcopy
+import hashlib
 import importlib.metadata
 import json
 from pathlib import Path
@@ -24,7 +25,7 @@ from robots.conti.env import RobotWorldEnv
 from shared.utils import AutoSaveVecNormalize
 from shared.models import model_paths, output_path
 from robots.conti.runtime import ALGO_MAP, make_envs, record_checkpoint, snapshot_xml
-from robots.conti.tracking import ValidationCallback, log_test_summary, publish_robot
+from robots.conti.tracking import ValidationCallback, log_test_summary, publish_robot, wandb_config
 
 
 N_ENV_MAP = {"An": 26, "Ar": 30, "IT": 11}
@@ -76,7 +77,7 @@ def _evaluation_callback(eval_env, config, checkpoint_dir, run):
     )
 
 
-def train(config=None, *, final_evaluation=None):
+def train(config=None, *, final_evaluation=None, workspace=None):
     """Run optional held-out evaluation on the saved pair before finishing W&B."""
     config = get_config() if config is None else deepcopy(config)
     config.setdefault("output_root", "logs/conti")
@@ -98,6 +99,8 @@ def train(config=None, *, final_evaluation=None):
     checkpoint_dir.mkdir(parents=True, exist_ok=False)
     tracking_dir = output_path(config, "wandb").parent
     tracking_dir.mkdir(parents=True, exist_ok=True)
+    upload_dir = tracking_dir / "wandb_upload"
+    upload_dir.mkdir(parents=True, exist_ok=True)
     print(f"Training continuum {algo} with {n_train_envs} workers ({total_timesteps} transitions).")
     print(f"Run {config['timestamp']} → {checkpoint_dir.parent}", flush=True)
 
@@ -127,18 +130,35 @@ def train(config=None, *, final_evaluation=None):
                         "eval_freq_vector_steps": config.get("eval_freq", 5555),
                         "versions": {name: importlib.metadata.version(name) for name in
                                      ("mujoco", "numpy", "torch", "stable_baselines3", "gymnasium")}}
+            if workspace is not None:
+                manifest.update(workspace_sha256=config["workspace_sha256"],
+                                voxel_algorithm_version=config["voxel_algorithm_version"],
+                                voxel_sweep_version=config["voxel_sweep_version"],
+                                training_voxel_count=len(config["training_voxels"]),
+                                workspace_seed=workspace["seed"], test_seed=config["test_seed"],
+                                validation_episodes=config["n_eval_episodes"],
+                                extended_episodes=config.get("extended_cases", 100))
+                (checkpoint_dir / "workspace.json").write_text(json.dumps(workspace, allow_nan=False))
             (checkpoint_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+            uploaded_config = wandb_config(config)
+            uploaded_config_json = upload_dir / "config.json"
+            uploaded_config_json.write_text(json.dumps(uploaded_config, indent=2, default=repr) + "\n")
+            uploaded_config_pickle = upload_dir / "config.pkl"
+            with uploaded_config_pickle.open("wb") as stream:
+                cloudpickle.dump(uploaded_config, stream)
             run = wandb.init(
-                project="Bachelor_Robot_RL", config=config, sync_tensorboard=True,
+                project="Bachelor_Robot_RL", config=uploaded_config, sync_tensorboard=True,
                 reinit="finish_previous", dir=str(tracking_dir),
             )
-            publish_robot(run, checkpoint_dir, config)
+            publish_robot(run, checkpoint_dir, config, config_file=uploaded_config_json)
             check_env(control_env)
         finally:
             control_env.close()
 
         eval_env = _make_envs(config, config.get("n_check_envs", 5), training=False)
         train_env = _make_envs(config, n_train_envs, training=True)
+        # Workspace prepares measured targets here; success-first checkpoint ranking
+        # is added by the stacked Validation branch.
         callbacks = [_evaluation_callback(eval_env, config, checkpoint_dir, run)]
         if not run.disabled:
             callbacks.append(WandbCallback(model_save_path=None, model_save_freq=0))
@@ -160,11 +180,25 @@ def train(config=None, *, final_evaluation=None):
             train_env.save(str(checkpoint_dir / "vec_normalize.pkl"))
             record_checkpoint(checkpoint_dir)
 
+        if workspace is not None:
+            from robots.conti.workspace import final_suite
+
+            # Construct the held-out benchmark only once selection has finished.
+            suite = final_suite(config, workspace)
+            (checkpoint_dir / "test_cases.json").write_text(json.dumps(suite, indent=2, allow_nan=False))
         if not run.disabled:
-            for filename in ("best_model.zip", "vec_normalize.pkl", "config.pkl", "config.json",
-                             "robot.xml", "manifest.json", "checksums.json"):
+            if workspace is not None:
+                run.save(str(checkpoint_dir / "test_cases.json"), base_path=str(checkpoint_dir))
+            for filename in ("best_model.zip", "vec_normalize.pkl", "robot.xml", "manifest.json"):
                 run.save(str(checkpoint_dir / filename), base_path=str(checkpoint_dir))
+            checksums = json.loads((checkpoint_dir / "checksums.json").read_text())
+            checksums["config.pkl"] = hashlib.sha256(uploaded_config_pickle.read_bytes()).hexdigest()
+            uploaded_checksums = upload_dir / "checksums.json"
+            uploaded_checksums.write_text(json.dumps(checksums, indent=2) + "\n")
+            for path in (uploaded_config_pickle, uploaded_config_json, uploaded_checksums):
+                run.save(str(path), base_path=str(upload_dir))
         if final_evaluation is not None:
+            print("[Abschlusstest] Ausgewählter Checkpoint · Start", flush=True)
             summary = final_evaluation(checkpoint_dir / "best_model.zip")
             log_test_summary(run, summary)
         exit_code = 0
