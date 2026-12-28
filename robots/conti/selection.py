@@ -11,7 +11,7 @@ from stable_baselines3.common.vec_env import sync_envs_normalization
 from robots.conti.monitor import write_tables
 from robots.conti.runtime import load_checkpoint_config, open_policy, record_checkpoint
 from robots.conti.testing import bending_counts, evaluate_case
-from robots.conti.workspace import cases
+from robots.conti.workspace_validation import cases
 
 
 def rank(rows):
@@ -43,13 +43,13 @@ def promote(source, dest):
 
 
 class VoxelValidation(BaseCallback):
-    def __init__(self, env, config, work, checkpoint, run):
+    def __init__(self, env, config, work, split, checkpoint, run):
         super().__init__()
-        self.env, self.config, self.work, self.run = env, config, work, run
+        self.env, self.config, self.work, self.split, self.run = env, config, work, split, run
         self.checkpoint = Path(checkpoint)
         self.directory = self.checkpoint.parent / "tracking/validation"
         self.directory.mkdir(parents=True, exist_ok=True)
-        self.fixed = cases(work, "fixed", 20, work["seed"] + 100)[:config["n_eval_episodes"] // 2]
+        self.fixed = cases(work, split, "fixed", 20, split["seed"] + 100)[:config["n_eval_episodes"] // 2]
         self.top = []
         self.history = dict(timesteps=[], results=[], ep_lengths=[], successes=[])
         if not run.disabled:
@@ -86,7 +86,7 @@ class VoxelValidation(BaseCallback):
     def validate(self):
         sync_envs_normalization(self.training_env, self.env)
         n = len(self.history["timesteps"]) + 1
-        moving = cases(self.work, "random", len(self.fixed), self.work["seed"] + n * 1000,
+        moving = cases(self.work, self.split, "random", len(self.fixed), self.split["seed"] + n * 1000,
                        round_index=n - 1)
         fixed = evaluate(self.model, self.env, self.config, self.fixed, f"Eval {n} · fest")
         random = evaluate(self.model, self.env, self.config, moving, f"Eval {n} · wechselnd")
@@ -95,7 +95,9 @@ class VoxelValidation(BaseCallback):
             ("fixed_success_rate", fixed), ("random_success_rate", random), ("success_rate", rows))}
         print(f"[Eval {n} · {self.num_timesteps}] fest {rates['fixed_success_rate']:.1%} · "
               f"wechselnd {rates['random_success_rate']:.1%} · gesamt {rates['success_rate']:.1%}", flush=True)
-        record = dict(transitions=self.num_timesteps, rates=rates, cases=self.fixed + moving, rows=rows)
+        record = dict(transitions=self.num_timesteps, rates=rates,
+                      workspace_id=self.work["workspace_id"], workspace_split_id=self.split["split_id"],
+                      cases=self.fixed + moving, rows=rows)
         if counts := bending_counts(rows):
             record["bending"] = counts
         (self.directory / f"eval-{n:03}.json").write_text(json.dumps(record, indent=2, allow_nan=False))
@@ -122,7 +124,8 @@ class VoxelValidation(BaseCallback):
     def _on_training_end(self):
         if not self.top:
             self.validate()
-        panel = cases(self.work, "extended", self.config.get("extended_cases", 100), self.work["seed"]+500)
+        panel = cases(self.work, self.split, "extended", self.config.get("extended_cases", 100),
+                      self.split["seed"] + 500)
         scores = []
         for i, (_, step, folder) in enumerate(self.top, 1):
             path = folder / "best_model.zip"
@@ -132,7 +135,9 @@ class VoxelValidation(BaseCallback):
             scores.append(dict(transitions=step, rank=rank(rows), rate=rank(rows)[0]/len(panel), rows=rows))
         best = max(range(len(scores)), key=lambda i: scores[i]["rank"])
         winner = scores[best]
-        report = dict(selected_transitions=winner["transitions"], cases=panel, candidates=scores)
+        report = dict(selected_transitions=winner["transitions"],
+                      workspace_id=self.work["workspace_id"], workspace_split_id=self.split["split_id"],
+                      cases=panel, candidates=scores)
         (self.directory / "selection.json").write_text(json.dumps(report, indent=2, allow_nan=False))
         promote(self.top[best][2], self.checkpoint)
         if not self.run.disabled:

@@ -77,7 +77,7 @@ def _evaluation_callback(eval_env, config, checkpoint_dir, run):
     )
 
 
-def train(config=None, *, final_evaluation=None, workspace=None):
+def train(config=None, *, final_evaluation=None, workspace=None, split=None):
     """Run optional held-out evaluation on the saved pair before finishing W&B."""
     config = get_config() if config is None else deepcopy(config)
     config.setdefault("output_root", "logs/conti")
@@ -131,14 +131,22 @@ def train(config=None, *, final_evaluation=None, workspace=None):
                         "versions": {name: importlib.metadata.version(name) for name in
                                      ("mujoco", "numpy", "torch", "stable_baselines3", "gymnasium")}}
             if workspace is not None:
-                manifest.update(workspace_sha256=config["workspace_sha256"],
-                                voxel_algorithm_version=config["voxel_algorithm_version"],
-                                voxel_sweep_version=config["voxel_sweep_version"],
-                                training_voxel_count=len(config["training_voxels"]),
-                                workspace_seed=workspace["seed"], test_seed=config["test_seed"],
+                if split is None:
+                    raise ValueError("Workspace training requires its separate validated split artifact.")
+                from robots.conti.workspace_artifact import document as workspace_document
+                from robots.conti.workspace_validation import validate as validate_split
+
+                validate_split(split, workspace)
+                (checkpoint_dir / "workspace.json").write_text(
+                    json.dumps(workspace_document(workspace), indent=2, allow_nan=False) + "\n")
+                (checkpoint_dir / "workspace_splits.json").write_text(
+                    json.dumps(split, indent=2, allow_nan=False) + "\n")
+                manifest.update(workspace_id=workspace["workspace_id"],
+                                workspace_split_id=split["split_id"],
+                                workspace_seed=split["seed"],
+                                training_voxel_count=len(split["splits"]["train"]),
                                 validation_episodes=config["n_eval_episodes"],
                                 extended_episodes=config.get("extended_cases", 100))
-                (checkpoint_dir / "workspace.json").write_text(json.dumps(workspace, allow_nan=False))
             (checkpoint_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
             uploaded_config = wandb_config(config)
             uploaded_config_json = upload_dir / "config.json"
@@ -160,7 +168,7 @@ def train(config=None, *, final_evaluation=None, workspace=None):
         if workspace is not None:
             from robots.conti.selection import VoxelValidation
 
-            callbacks = [VoxelValidation(eval_env, config, workspace, checkpoint_dir, run)]
+            callbacks = [VoxelValidation(eval_env, config, workspace, split, checkpoint_dir, run)]
         else:
             callbacks = [_evaluation_callback(eval_env, config, checkpoint_dir, run)]
         if not run.disabled:
@@ -184,14 +192,16 @@ def train(config=None, *, final_evaluation=None, workspace=None):
             record_checkpoint(checkpoint_dir)
 
         if workspace is not None:
-            from robots.conti.workspace import final_suite
+            from robots.conti.workspace_validation import final_suite
 
-            # Construct the held-out benchmark only once selection has finished.
-            suite = final_suite(config, workspace)
-            (checkpoint_dir / "test_cases.json").write_text(json.dumps(suite, indent=2, allow_nan=False))
+            suite = final_suite(config, workspace, split)
+            (checkpoint_dir / "test_cases.json").write_text(json.dumps(suite, indent=2, allow_nan=False) + "\n")
+
         if not run.disabled:
             if workspace is not None:
                 run.save(str(checkpoint_dir / "test_cases.json"), base_path=str(checkpoint_dir))
+                run.save(str(checkpoint_dir / "workspace.json"), base_path=str(checkpoint_dir))
+                run.save(str(checkpoint_dir / "workspace_splits.json"), base_path=str(checkpoint_dir))
                 run.save(str(tracking_dir / "validation/selection.json"), base_path=str(tracking_dir))
             for filename in ("best_model.zip", "vec_normalize.pkl", "robot.xml", "manifest.json"):
                 run.save(str(checkpoint_dir / filename), base_path=str(checkpoint_dir))

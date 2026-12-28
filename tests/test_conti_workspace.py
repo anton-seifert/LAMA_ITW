@@ -1,32 +1,119 @@
-"""Contracts for the arm workspace, disjoint holdouts and model selection."""
-from collections import Counter
-from contextlib import nullcontext
+"""Contracts for split-free measured workspace artifacts and arm sweeps."""
+
+import copy
+import hashlib
 import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch, Mock
+from unittest.mock import patch
 
 import numpy as np
 
+from robots.conti import run, workspace, workspace_artifact, voxels
 from robots.conti.arm import arm_config
 from robots.conti.config_baseline import get_config
-from robots.conti.env import RobotWorldEnv
-from robots.conti.selection import rank, VoxelValidation
 from robots.conti.sweep import commands, rotate
-from robots.conti.test_set import load_cases
-from robots.conti.voxels import grid, mark, partition, proportional_partition
-from robots.conti.workspace import attach, cases, final_suite
 
 
-class WorkspaceTests(unittest.TestCase):
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def start_bank():
+    return [dict(start_torque=[0.0] * 4,
+                 start_tcp_m=[(.35 if i % 2 else -.35), 0.0, .12]) for i in range(20)]
+
+
+def raw_grid(config, edge=.01, cells=None):
+    return dict(version=voxels.VERSION, sweep_version=3,
+                physics=workspace.mechanical_signature(config),
+                radius_m=sum(config["arm_parameters"]["lengths_m"]), edge_m=edge,
+                samples=420, cells=cells or [[-1, 0, 1], [0, 0, 1], [1, 0, 1]],
+                lower_cells=[[-1, 0, -1]], total=1000, growth={"angle0": 3},
+                provenance_kind="measured_tcp_sweeps")
+
+
+class WorkspaceArtifactTests(unittest.TestCase):
     def setUp(self):
         temp = self.enterContext(tempfile.TemporaryDirectory())
         self.root = Path(temp)
-        self.path = Path(__file__).resolve().parents[1] / "robots/conti/workspace_v1.json"
-        self.ref = self.path.with_name("arm_reference.json")
-        self.cfg = arm_config(get_config(), self.root / "robot.xml", parameters=self.ref)
-        self.work = attach(self.cfg, self.path)
+        self.cfg = arm_config(get_config(), self.root / "robot.xml",
+                              parameters=ROOT / "robots/conti/arm_reference.json")
+        self.work = workspace.complete(raw_grid(self.cfg), self.cfg, start_bank())
+
+    def test_artifact_round_trip_is_versioned_sorted_and_split_free(self):
+        path = self.root / "workspace.json"
+        workspace_artifact.write(path, self.work)
+        loaded = workspace_artifact.load(path)
+        self.assertEqual(loaded["workspace_id"], self.work["workspace_id"])
+        self.assertEqual(loaded["occupancy"]["measured_cells"], [[-1, 0, 1], [0, 0, 1], [1, 0, 1]])
+        self.assertEqual(loaded["grid"]["unit"], "m")
+        self.assertEqual(loaded["grid"]["coordinate_frame"], "world_xyz")
+        self.assertEqual(loaded["grid"]["cell_bounds"], "lower-inclusive, upper-exclusive")
+        self.assertEqual(loaded["occupancy"]["provenance"]["kind"], "measured_tcp_sweeps")
+        self.assertFalse(loaded["occupancy"]["provenance"]["estimated"])
+        self.assertFalse(loaded["occupancy"]["provenance"]["rotated"])
+        self.assertEqual(loaded["occupancy"]["estimated_cells"], [])
+        self.assertNotIn("splits", loaded)
+        self.assertNotIn("training_voxels", self.cfg)
+
+    def test_checksum_rejects_modified_grid_model_or_cell_list(self):
+        for path, value in (("grid.edge_m", .02), ("model.model_sha256", "wrong"),
+                            ("occupancy.measured_cells", [[-1, 0, 1], [0, 0, 1], [2, 0, 1]])):
+            changed = copy.deepcopy(self.work)
+            keys = path.split(".")
+            owner = changed
+            for key in keys[:-1]:
+                owner = owner[key]
+            owner[keys[-1]] = value
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "checksum|identity"):
+                workspace_artifact.validate(changed)
+
+    def test_invalid_and_estimated_cells_are_rejected(self):
+        cases = (
+            [[0, 0, 1], [0, 0, 1]],
+            [[0, 0, -1]],
+            [[100, 0, 0]],
+            [[0.0, 0, 1]],
+        )
+        for cells in cases:
+            with self.subTest(cells=cells), self.assertRaises(ValueError):
+                workspace.complete(raw_grid(self.cfg, cells=cells), self.cfg, start_bank())
+        estimated = copy.deepcopy(self.work)
+        estimated["occupancy"]["estimated_cells"] = [[3, 0, 1]]
+        with self.assertRaisesRegex(ValueError, "Estimated cells"):
+            workspace_artifact.validate(estimated)
+        estimated = copy.deepcopy(self.work)
+        estimated["occupancy"]["provenance"]["estimated"] = True
+        with self.assertRaisesRegex(ValueError, "provenance"):
+            workspace_artifact.validate(estimated)
+
+    def test_grid_is_base_anchored_and_transfer_provenance_is_consistent(self):
+        shifted = copy.deepcopy(self.work)
+        shifted["grid"]["origin_m"] = [0.001, 0.0, 0.0]
+        shifted["workspace_id"] = hashlib.sha256(workspace_artifact.canonical_bytes(shifted)).hexdigest()
+        with self.assertRaisesRegex(ValueError, r"origin must be \[0, 0, 0\]"):
+            workspace_artifact.validate(shifted)
+
+        inconsistent = copy.deepcopy(self.work)
+        inconsistent["occupancy"]["provenance"]["transfer"] = {
+            "explicit": True, "source_workspace_id": "source", "source_model_sha256": "wrong"}
+        inconsistent["workspace_id"] = hashlib.sha256(
+            workspace_artifact.canonical_bytes(inconsistent)).hexdigest()
+        with self.assertRaisesRegex(ValueError, "provenance|model identity"):
+            workspace_artifact.validate(inconsistent)
+
+    def test_loader_guards_model_and_supports_legacy_without_embedding_splits(self):
+        legacy_path = ROOT / "robots/conti/workspace_v1.json"
+        old_raw = json.loads(legacy_path.read_text())
+        loaded = workspace.attach(self.cfg, legacy_path)
+        self.assertNotIn("splits", workspace_artifact.document(loaded))
+        self.assertEqual(loaded["_legacy_split"]["splits"], old_raw["splits"])
+        self.assertEqual(self.cfg["workspace_sha256"], loaded["_legacy_workspace_sha256"])
+        self.assertNotIn("training_voxels", self.cfg)
+        bad = dict(self.cfg, max_control_torque_nm=.02)
+        with self.assertRaisesRegex(ValueError, "physics"):
+            workspace.attach_work(bad, self.work)
 
     def test_sweep_has_intermediate_values_high_preload_and_equal_rotated_pair_sums(self):
         c = commands("drive1", .01)
@@ -35,134 +122,59 @@ class WorkspaceTests(unittest.TestCase):
         r0, r45 = commands("angle0"), commands("angle45")
         np.testing.assert_allclose(r0.sum(axis=1), r45.sum(axis=1), atol=1e-14)
         np.testing.assert_allclose(rotate([[1., 0, 3]], 90), [[0., 1., 3.]], atol=1e-14)
-        angles = commands("arc")
-        self.assertTrue((angles[:, 1] > angles[:, 0]).any())
-        self.assertEqual(angles.shape, commands("reference").shape)
 
-    def test_hemisphere_grid_tracks_transitions_and_excludes_lower_half(self):
-        hemisphere, offset = grid(.5, .01)
+    def test_mark_keeps_measured_occupancy_only_above_the_base(self):
+        hemisphere, offset = voxels.grid(.5, .01)
         visited = np.zeros_like(hemisphere)
-        path = np.array([[0, 0, .5], [-.001, 0, .45], [0, -.01, -.01], [.5, .1, 0]])
-        self.assertEqual(mark(visited, offset, path, .01, .5), 2)
+        path = np.array([[0, 0, .05], [-.001, 0, .45], [0, -.01, -.01], [.5, .1, 0]])
+        self.assertEqual(voxels.mark(visited, offset, path, .01, .5), 2)
         self.assertEqual(visited.sum(), 2)
         self.assertFalse((visited & ~hemisphere).any())
 
-    def test_splits_are_disjoint_connected_and_reproducible(self):
-        splits = self.work["splits"]
-        cells = [tuple(c) for group in splits.values() for c in group]
-        self.assertEqual(len(set(cells)), self.work["occupied"])
-        self.assertEqual(len(cells), self.work["occupied"])
-        rebuilt = partition(cells, self.work["seed"], self.work["region_size"])
-        self.assertEqual(json.loads(json.dumps(rebuilt)), splits)
-        for key in ("test", "fixed", "random", "extended"):
-            for group in np.array_split(splits[key], 4):
-                reached = {0}
-                for _ in group:
-                    reached |= {i for i, v in enumerate(group) if
-                                any(np.abs(v - group[j]).sum() == 1 for j in reached)}
-                self.assertEqual(len(reached), 15)
+    def test_prepare_only_resolves_artifact_without_training_entry_point(self):
+        argv = ["train", "--arm", str(ROOT / "robots/conti/arm_example.json"), "--prepare-only"]
+        with patch("sys.argv", argv), \
+             patch.object(run, "get_config", return_value=get_config()), \
+             patch("robots.conti.arm_workspace.resolve", return_value=self.work), \
+             patch.object(run, "main") as train, patch.object(run, "smoke") as smoke:
+            run.cli()
+        train.assert_not_called()
+        smoke.assert_not_called()
 
-    def test_compact_quadrant_retries_a_fragmented_first_placement(self):
-        cells = [[x, y, 0] for x in range(-5, 5) for y in range(-5, 5)]
-        split, sizes = proportional_partition(cells, 9)
-        self.assertEqual(sizes, [5])
-        self.assertEqual(len(split["train"]), 20)
-        self.assertEqual(split, proportional_partition(cells, 9)[0])
+    def test_arm_without_workspace_flags_keeps_default_voxel_validation_path(self):
+        split = {"split_id": "test-split", "counts": {name: 1 for name in
+                 ("train", "fixed", "random", "extended", "test")}}
+        argv = ["train", "--arm"]
+        with patch("sys.argv", argv), \
+             patch.object(run, "get_config", return_value=get_config()), \
+             patch("robots.conti.workspace_validation.resolve", return_value=(self.work, split)) as resolve, \
+             patch.object(run, "main") as train:
+            run.cli()
+        resolve.assert_called_once()
+        config = train.call_args.args[0]
+        self.assertEqual(config["max_control_torque_nm"], .2)
+        self.assertIs(train.call_args.kwargs["workspace"], self.work)
+        self.assertIs(train.call_args.kwargs["split"], split)
 
-    def test_cases_never_leave_their_split_and_visit_cells_evenly(self):
-        for split, n in (("fixed", 20), ("random", 20), ("extended", 100), ("test", 500)):
-            panel = cases(self.work, split, n, 1031)
-            self.assertEqual(len(panel), n)
-            self.assertEqual(panel, cases(self.work, split, n, 1031))
-            counter = Counter()
-            for item in panel:
-                p = np.array(item["target_pos"])
-                cell = np.floor(p/.01).astype(int).tolist()
-                self.assertEqual(cell, item["voxel"])
-                self.assertIn(cell, self.work["splits"][split])
-                self.assertGreater(np.linalg.norm(p-item["start_tcp_m"]), .055)
-                self.assertLessEqual(np.linalg.norm(p), .5)
-                counter[tuple(cell)] += 1
-            self.assertLessEqual(max(counter.values())-min(counter.values()), 1)
-            self.assertEqual(len(counter), min(n, 60))
+    def test_explicit_workspace_accepts_split_options_for_validation(self):
+        split = {"split_id": "test-split", "counts": {name: 1 for name in
+                 ("train", "fixed", "random", "extended", "test")}}
+        explicit_workspace = self.root / "workspace.json"
+        argv = ["train", "--arm", "--workspace", str(explicit_workspace), "--holdout", "0.3"]
+        with patch("sys.argv", argv), \
+             patch.object(run, "get_config", return_value=get_config()), \
+             patch("robots.conti.workspace_validation.resolve", return_value=(self.work, split)) as resolve, \
+             patch.object(run, "main"):
+            run.cli()
+        self.assertEqual(resolve.call_args.kwargs["exact"], explicit_workspace)
+        self.assertEqual(resolve.call_args.kwargs["holdout_share"], .3)
+        self.assertTrue(resolve.call_args.kwargs["split_options_explicit"])
 
-    def test_training_targets_cycle_before_repeat_and_replay_overrides_them(self):
-        with RobotWorldEnv(self.cfg) as env:
-            # Exercise the actual target-selection path without repeating 672 physical resets.
-            with patch.object(env, "_reset_robot"):
-                goals = [env.reset(seed=42 if i == 0 else None)[0]["target"]
-                         for i in range(len(self.cfg["training_voxels"]))]
-                cells = np.floor(np.array(goals)/.01).astype(int)
-                self.assertCountEqual(cells.tolist(), self.cfg["training_voxels"])
-                np.testing.assert_equal(env.reset(seed=42)[0]["target"], goals[0])
-                out = env.reset(options={"start_torque": [0]*4, "target_pos": [0, 0, .43]})[0]
-                np.testing.assert_equal(out["target"], [0, 0, .43])
-
-    def test_three_validation_windows_cover_every_rotating_cell_once(self):
-        windows = [cases(self.work, "random", 20, 1000 * (i + 1), round_index=i) for i in range(6)]
-        for start in (0, 3):
-            cells = [row["voxel"] for window in windows[start:start+3] for row in window]
-            self.assertCountEqual(cells, self.work["splits"]["random"])
-        self.assertNotEqual(windows[0], windows[3])
-
-    def test_workspace_guards_model_and_supports_dual_imu(self):
-        dual = arm_config(get_config(), self.root / "dual.xml", imu_boundary=3, parameters=self.ref)
-        attach(dual, self.path)
-        self.assertEqual(self.cfg["workspace_sha256"], dual["workspace_sha256"])
-        bad = dict(self.cfg, max_control_torque_nm=.02)
-        with self.assertRaises(ValueError):
-            attach(bad, self.path)
-        suite = final_suite(self.cfg, self.work)
-        path = self.root / "test_cases.json"
-        path.write_text(json.dumps(suite))
-        self.assertEqual(load_cases(config=self.cfg), suite)
-        with self.assertRaisesRegex(ValueError, "splits"):
-            load_cases(config=dict(self.cfg, workspace_sha256="changed"))
-
-    def test_validation_rotates_half_only_and_logs_both_rates(self):
-        self.assertEqual((self.cfg["eval_freq"],self.cfg["n_eval_episodes"]), (30000, 40))
-        run = Mock(disabled=False)
-        cb = VoxelValidation(Mock(), self.cfg, self.work, self.root / "checkpoint", run)
-        cb.model = Mock()
-        fake_rows = [dict(success=True, steps=4, reset_failure="", final_distance_m=.01, **{"return": 1.})]*20
-        failed = [dict(fake_rows[0], success=False, **{"return": 1000.})]*20
-        self.assertGreater(rank(fake_rows), rank(failed))
-        with patch("robots.conti.selection.sync_envs_normalization"), patch.object(cb, "save_candidate"), \
-                patch.object(cb, "refresh"), patch("robots.conti.selection.evaluate",
-                side_effect=[fake_rows, failed]*2) as evaluate:
-            cb.validate()
-            cb.validate()
-        panels = [c.args[3] for c in evaluate.call_args_list]
-        self.assertEqual([len(p) for p in panels], [20]*4)
-        self.assertEqual(panels[0], panels[2])
-        self.assertNotEqual(panels[1], panels[3])
-        self.assertEqual(run.log.call_args.args[0]["validation/success_rate"], .5)
-        self.assertEqual(run.log.call_args.args[0]["validation/fixed_success_rate"], 1.)
-        self.assertEqual(run.log.call_args.args[0]["validation/random_success_rate"], 0.)
-
-    def test_three_candidates_share_extended_panel_and_winner_uses_matching_pair(self):
-        run = Mock(disabled=False)
-        cb = VoxelValidation(Mock(), self.cfg, self.work, self.root / "checkpoint", run)
-        cb.top = [((), step, self.root / str(step)) for step in (30, 60, 90)]
-        def result(successes):
-            return [dict(success=i < successes, steps=20, reset_failure="", final_distance_m=.05)
-                    for i in range(100)]
-
-        with patch.object(cb, "refresh"), patch("robots.conti.selection.load_checkpoint_config"), \
-                patch("robots.conti.selection.open_policy", return_value=nullcontext((Mock(), Mock()))), \
-                patch("robots.conti.selection.evaluate", side_effect=[result(42), result(58), result(51)]) as ev, \
-                patch("robots.conti.selection.promote") as promote:
-            cb._on_training_end()
-        panels = [c.args[3] for c in ev.call_args_list]
-        self.assertEqual([len(p) for p in panels], [100, 100, 100])
-        self.assertEqual(panels, [panels[0]] * 3)
-        for case in panels[0]:
-            self.assertIn(case["voxel"], self.work["splits"]["extended"])
-            self.assertNotIn(case["voxel"], self.work["splits"]["test"])
-        promote.assert_called_once_with(self.root / "60", cb.checkpoint)
-        report = json.loads((cb.directory / "selection.json").read_text())
-        self.assertEqual(report["selected_transitions"], 60)
-        run.summary.update.assert_called_once_with({"selection/success_rate": .58, "selection/transitions": 60})
+    def test_edge_size_is_rejected_for_explicit_workspace_but_split_options_are_not(self):
+        with patch("sys.argv", ["train", "--arm", "--workspace", "somewhere.json", "--edge-mm", "20"]), \
+             self.assertRaises(SystemExit) as caught:
+            run.cli()
+        self.assertEqual(caught.exception.code, 2)
 
 
 if __name__ == "__main__":

@@ -1,20 +1,22 @@
-"""Reproducible, spatially separate case pools for parametric arms."""
+"""Measure, identify, validate, and display split-free continuum workspaces."""
+
 import argparse
 import hashlib
 import json
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 
 from robots.conti.arm import arm_config
-from robots.conti.model_generator import RobotParameters, generate_xml
-from robots.conti.runtime import effective_xml
 from robots.conti.config_baseline import get_config
 from robots.conti.env import RobotWorldEnv
+from robots.conti.model_generator import RobotParameters, generate_xml
+from robots.conti.runtime import effective_xml
 from robots.conti.test_set import physics_signature, settled_pose
-from robots.conti.voxels import balanced, point
+from robots.conti.voxels import VERSION
+from robots.conti.workspace_artifact import create, document, load, validate, write
 from shared.paths import project_path
 
 
@@ -34,60 +36,15 @@ def starts(config, workers):
         return list(pool.map(_start, jobs))
 
 
-def cases(work, split, count, seed, *, round_index=0):
-    rng = np.random.default_rng(seed)
-    cells = work["splits"][split]
-    bank = work["starts"]
-    positions = np.array([s["start_tcp_m"] for s in bank])
-    rows = []
-    if split == "fixed":
-        if count != 20:
-            raise ValueError("Fixed panel requires four sectors with five tasks each.")
-        # One or more connected fields per quadrant. Choose contrasting geometries within each field.
-        groups = np.array_split(np.asarray(cells), 4)
-        picks = []
-        for group in groups:
-            remaining = group.tolist()
-            for task in ("compression", "bend", "edge", "short", "long"):
-                v = np.array(remaining) + .5
-                values = {"compression": -np.linalg.norm(v, axis=1), "bend": np.linalg.norm(v[:, :2], axis=1),
-                          "edge": np.linalg.norm(v, axis=1)}.get(task)
-                index = int(np.argmax(values)) if values is not None else rng.integers(len(v))
-                picks.append((task, remaining.pop(index)))
-    elif split == "random":
-        # Carry the permutation across evaluation windows so every cell gets equal exposure.
-        n = len(cells)
-        cycle, offset = divmod(round_index * count, n)
-        picks = []
-        while len(picks) < count:
-            order = np.random.default_rng([work["seed"], cycle]).permutation(n)
-            picks.extend((split, cells[i]) for i in order[offset:offset + count - len(picks)])
-            cycle, offset = cycle + 1, 0
-    else:
-        picks = [(split, cell) for cell in balanced(cells, count, rng)]
-    for i, (task, cell) in enumerate(picks):
-        xyz = point(cell, work["edge_m"], work["radius_m"], rng)
-        distances = np.linalg.norm(positions - xyz, axis=1)
-        valid = np.flatnonzero(distances > work["goal_distance"] + .005)
-        if not len(valid):
-            raise ValueError(f"No sufficiently distant start for {cell}")
-        if task in ("short", "long"):
-            nearest = np.argmin if task == "short" else np.argmax
-            idx = valid[nearest(distances[valid])]
-        else:
-            idx = rng.choice(valid)
-        rows.append(dict(case_id=i, seed=seed+i, name=f"{task}-{i}", voxel=list(cell),
-                         target_pos=xyz.tolist(), **bank[idx]))
-    return rows
-
-
 def mechanical_signature(config):
     """Treat the optional second IMU as instrumentation only, after verifying the XML."""
     sig = physics_signature(config)
     if config.get("imu_boundary") is not None:
         params = RobotParameters(**config["arm_parameters"])
+
         def digest(boundary):
-            xml = generate_xml(params, imu_boundary=boundary, operating_limit_nm=config["max_control_torque_nm"])
+            xml = generate_xml(params, imu_boundary=boundary,
+                               operating_limit_nm=config["max_control_torque_nm"])
             return hashlib.sha256(effective_xml(xml.encode(), config)).hexdigest()
 
         if sig["effective_xml_sha256"] != digest(config["imu_boundary"]):
@@ -102,117 +59,163 @@ def measure_starts(config, workers):
 
 
 def _check_starts(work, cfg):
-    """Prove coverage geometrically, without drawing any test targets."""
-    starts = work["starts"]
-    xyz = np.asarray([s["start_tcp_m"] for s in starts])
-    torque = np.asarray([s["start_torque"] for s in starts])
+    """Check measured start geometry against every measured upper cell."""
+    bank = work["starts"]["poses"]
+    xyz = np.asarray([s["start_tcp_m"] for s in bank], dtype=float)
+    torque = np.asarray([s["start_torque"] for s in bank], dtype=float)
     limit = cfg["max_control_torque_nm"] * cfg["reset_torque_fraction"]
     if (xyz.shape != (20, 3) or torque.shape != (20, 4)
             or not np.isfinite(xyz).all() or not np.isfinite(torque).all()
             or (torque < 0).any() or (torque > limit + 1e-12).any()):
         raise ValueError("Invalid measured start poses or out-of-range start torques.")
     margin = cfg["goal_distance"] + .005
-    # Two starts more than two radii apart cannot both be too close to any single target.
     if np.linalg.norm(xyz[None] - xyz[:, None], axis=2).max() > 2 * margin:
         return
-    edge = work["edge_m"]
-    for group in work["splits"].values():
-        for offset in range(0, len(group), 1024):
-            centres = (np.asarray(group[offset:offset+1024]) + .5) * edge
-            nearest = np.maximum(abs(centres[:, None] - xyz[None]) - edge/2, 0)
-            bound = np.linalg.norm(nearest, axis=2).max(axis=1)
-            if bound.min() <= margin:
-                cell = group[offset + int(bound.argmin())]
-                raise ValueError(f"Cannot guarantee a start farther than {margin * 1000:g} mm "
-                                 f"for the entire voxel {cell}. Check start poses or reduce --goal-mm.")
+    grid = work["grid"]
+    edge = grid["edge_m"]
+    origin = np.asarray(grid["origin_m"], dtype=float)
+    cells = work["occupancy"]["measured_cells"]
+    for offset in range(0, len(cells), 1024):
+        chunk = np.asarray(cells[offset:offset+1024], dtype=float)
+        centres = origin + (chunk + .5) * edge
+        nearest = np.maximum(np.abs(centres[:, None] - xyz[None]) - edge/2, 0)
+        bound = np.linalg.norm(nearest, axis=2).max(axis=1)
+        if bound.min() <= margin:
+            cell = cells[offset + int(bound.argmin())]
+            raise ValueError(f"Cannot guarantee a start farther than {margin * 1000:g} mm "
+                             f"for the entire voxel {cell}. Check start poses or reduce --goal-mm.")
 
 
-def complete(work, cfg, bank):
-    work["starts"] = bank
-    work["goal_distance"] = cfg["goal_distance"]
-    _check_starts(work, cfg)
-    return work
+def complete(work, cfg, bank=None):
+    """Turn an occupancy grid or a legacy map into a sealed measured artifact."""
+    if work.get("schema") == "lama-itw.conti.workspace":
+        artifact = validate(work)
+    elif "splits" in work and work.get("version") in (1, 2):
+        from robots.conti.workspace_artifact import from_legacy
+        artifact, legacy = from_legacy(work)
+        if bank is not None:
+            artifact = transfer(artifact, cfg, bank)
+            artifact["_legacy_split"] = legacy
+            artifact["_legacy_workspace_sha256"] = legacy["workspace_sha256"]
+    else:
+        artifact = create(
+            physics=work["physics"], radius_m=work["radius_m"], edge_m=work["edge_m"],
+            cells=work["cells"], sample_count=work["samples"], starts=bank or [],
+            goal_distance_m=cfg["goal_distance"], total_cells=work["total"],
+            growth=work.get("growth", {}), sweep_version=work.get("sweep_version", 1),
+            provenance_kind=work.get("provenance_kind", "measured_tcp_sweeps"),
+            lower_cells=work.get("lower_cells", []),
+        )
+    return attach_work(cfg, artifact)
+
+
+def transfer(work, cfg, bank):
+    """Make an explicit same-length transfer while retaining measurement provenance."""
+    old_model = work["model"]
+    old_provenance = work["occupancy"]["provenance"]
+    radius = sum(cfg["arm_parameters"]["lengths_m"])
+    if not np.isclose(radius, old_model["radius_m"]):
+        raise ValueError("Arm length changed. Run without --reuse to measure a new workspace.")
+    previous_transfer = old_provenance.get("transfer")
+    source_id = (previous_transfer["source_workspace_id"] if previous_transfer
+                 else work["workspace_id"])
+    source_model_sha = (previous_transfer["source_model_sha256"] if previous_transfer
+                        else old_model["model_sha256"])
+    result = create(
+        physics=mechanical_signature(cfg), radius_m=radius, edge_m=work["grid"]["edge_m"],
+        cells=work["occupancy"]["measured_cells"],
+        sample_count=old_provenance["sample_count_inside_sphere"],
+        starts=bank,
+        goal_distance_m=cfg["goal_distance"],
+        total_cells=work["quality"]["geometric_cell_count"],
+        growth=old_provenance.get("per_sweep_cell_growth", {}),
+        sweep_version=old_provenance.get("sweep_version", 1),
+        provenance_kind="explicit_transfer",
+        measured_under_model_sha256=old_provenance["measured_under_model_sha256"],
+        transfer={"explicit": True, "source_workspace_id": source_id,
+                  "source_model_sha256": source_model_sha},
+        legacy_split_source=old_provenance.get("legacy_split_source"),
+        lower_cells=work.get("diagnostics", {}).get("lower_measured_cells", []),
+    )
+    if work.get("_legacy_split"):
+        result["_legacy_split"] = work["_legacy_split"]
+        result["_legacy_workspace_sha256"] = work["_legacy_workspace_sha256"]
+    return attach_work(cfg, result)
 
 
 def prepare(folder, workers, config=None, bank=None):
-    work = json.loads((folder / "voxels.json").read_text())
+    folder = Path(folder)
+    raw = json.loads((folder / "voxels.json").read_text())
     with TemporaryDirectory() as tmp:
         cfg = config or arm_config(get_config(), Path(tmp) / "arm.xml")
-        if work["physics"] not in (physics_signature(cfg), mechanical_signature(cfg)):
-            raise ValueError("Sweep model does not match the arm.")
-        work["physics"] = mechanical_signature(cfg)
-        complete(work, cfg, bank or measure_starts(cfg, workers))
-    with (folder / "workspace.json").open("x") as stream:
-        json.dump(work, stream, allow_nan=False)
-    write_map(folder, work)
-    print(f"[Workspace] Ready · {folder / 'workspace.json'}", flush=True)
-    return work
+        artifact = complete(raw, cfg, bank or measure_starts(cfg, workers))
+    path = folder / "workspace.json"
+    write(path, artifact)
+    write_map(folder, artifact)
+    print(f"[Workspace] Ready · {path}", flush=True)
+    return artifact
 
 
 def map_data(work, excluded=None):
-    fields = {k: work[k] for k in ("splits", "edge_m", "radius_m", "samples", "occupied", "total")}
-    fields["limit"] = work["physics"]["max_control_torque_nm"]
-    fields["source_limit"] = work.get("reused_from", {}).get("physics", {}).get("max_control_torque_nm")
-    fields["below"] = sum(row["start_tcp_m"][2] < 0 for row in work["starts"])
-    fields["starts"] = len(work["starts"])
-    fields["excluded"] = excluded or []
-    return fields
+    work = validate(document(work))
+    cells = work["occupancy"]["measured_cells"]
+    lower = excluded if excluded is not None else work["diagnostics"]["lower_measured_cells"]
+    return {
+        "layers": {"measured": cells, "excluded": lower},
+        "edge_m": work["grid"]["edge_m"],
+        "radius_m": work["model"]["radius_m"],
+        "samples": work["occupancy"]["provenance"]["sample_count_inside_sphere"],
+        "occupied": len(cells),
+        "total": work["quality"]["geometric_cell_count"],
+        "limit": work["model"]["physics"]["max_control_torque_nm"],
+        "source_limit": None,
+        "below": sum(row["start_tcp_m"][2] < 0 for row in work["starts"]["poses"]),
+        "starts": len(work["starts"]["poses"]),
+        "estimated": len(work["occupancy"]["estimated_cells"]),
+        "workspace_id": work["workspace_id"],
+    }
 
 
 def write_map(folder, work, *, excluded=None, comparisons=()):
     template = Path(__file__).with_name("workspace_map.html").read_text()
     data = [map_data(work, excluded), *comparisons]
     payload = json.dumps(data, allow_nan=False, separators=(",", ":")).replace("<", "\\u003c")
-    (folder / "map.html").write_text(template.replace("WORKSPACE_DATA", payload))
+    (Path(folder) / "map.html").write_text(template.replace("WORKSPACE_DATA", payload))
 
 
 def attach(config, path):
-    raw = project_path(path).read_bytes()
-    work = json.loads(raw)
-    return attach_work(config, work)
+    return attach_work(config, load(project_path(path)))
 
 
 def attach_work(config, work):
+    validate(document(work))
     sig = mechanical_signature(config)
-    if work["physics"] != sig or work["goal_distance"] != config["goal_distance"]:
+    model = work["model"]
+    if model["physics"] != sig or not np.isclose(model["goal_distance_m"], config["goal_distance"]):
         raise ValueError("Workspace physics or success radius differs from training.")
-    if not np.isclose(work["radius_m"], sum(config["arm_parameters"]["lengths_m"])):
+    if not np.isclose(model["radius_m"], sum(config["arm_parameters"]["lengths_m"])):
         raise ValueError("Workspace and arm length differ.")
-    groups = work["splits"]
-    cells = [tuple(c) for key in ("train", "fixed", "random", "extended", "test") for c in groups[key]]
-    if (len(cells) != len(set(cells)) or len(cells) != work["occupied"] or any(not v for v in groups.values())
-            or len(groups["fixed"]) < 20):
-        raise ValueError("Invalid or overlapping voxel splits")
-    edge = work["edge_m"]
-    xyz = np.asarray(cells)
-    if (not 0 < edge <= work["radius_m"] or xyz.shape != (len(cells), 3) or xyz.dtype.kind not in "iu"
-            or (xyz[:, 2] < 0).any()
-            or (np.linalg.norm(np.maximum(xyz, -xyz-1) * edge, axis=1) >= work["radius_m"]).any()):
-        raise ValueError("Invalid voxel coordinates outside the upper hemisphere.")
     _check_starts(work, config)
     config.pop("workspace_reused_from", None)
-    if work.get("reused_from"):
-        config["workspace_reused_from"] = work["reused_from"]
-    canonical = json.dumps(work, allow_nan=False).encode()
-    config.update(workspace_sha256=hashlib.sha256(canonical).hexdigest(),
-                  voxel_edge_m=work["edge_m"], voxel_radius_m=work["radius_m"],
-                  voxel_algorithm_version=work["version"], voxel_sweep_version=work.get("sweep_version", 1),
-                  training_voxels=groups["train"], voxel_starts=work["starts"], n_eval_episodes=40, n_check_envs=1,
-                  eval_freq=30000, workspace_seed=work["seed"])
+    transfer_info = work["occupancy"]["provenance"].get("transfer")
+    if transfer_info:
+        config["workspace_reused_from"] = transfer_info
+    workspace_sha = work.get("_legacy_workspace_sha256", work["workspace_id"])
+    config.update(
+        workspace_id=work["workspace_id"], workspace_sha256=workspace_sha,
+        voxel_edge_m=work["grid"]["edge_m"], voxel_radius_m=model["radius_m"],
+        voxel_algorithm_version=VERSION,
+        voxel_sweep_version=work["occupancy"]["provenance"].get("sweep_version", 1),
+    )
     return work
-
-
-def final_suite(config, work):
-    seed = config["test_seed"]
-    return dict(version=2, seed=seed, kind="transfer" if work.get("reused_from") else "benchmark",
-                physics=physics_signature(config),
-                workspace_sha256=config["workspace_sha256"], cases=cases(work, "test", 500, seed))
 
 
 def cli():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--folder", type=Path, default=Path("logs/conti/arm-v1"))
     p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--prepare-only", action="store_true", default=True,
+                   help="Write the measured workspace artifact and exit (no splits or W&B).")
     args = p.parse_args()
     prepare(args.folder, args.workers)
 

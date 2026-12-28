@@ -183,9 +183,9 @@ class RobotWorldEnv(gym.Env):
         self.steps_passed = 0
         self.steps_passed_in_goal_range_total = 0
         if self.voxels and self._episode_options is None:
-            from robots.conti.voxels import point
+            from robots.conti.workspace_validation import point
 
-            # Pick the target first. Retry the start, never downweight a central voxel.
+            # Validation owns the target cycle; every stored cell is visited once per permutation.
             if seed is not None or not self._voxel_order:
                 self._voxel_order = self.np_random.permutation(len(self.voxels)).tolist()
             cell = self.voxels[self._voxel_order.pop()]
