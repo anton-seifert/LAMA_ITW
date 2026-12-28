@@ -55,6 +55,12 @@ def select_run(timestamp=None):
     raise ValueError(f"No complete run in {root}. Use train or rr TIMESTAMP.")
 
 
+def selected_run():
+    """Follow the current session's rr selection, falling back to the latest run."""
+    run_file = session_folder() / "run"
+    return Path(run_file.read_text()) if run_file.exists() else select_run()
+
+
 def run_cases(command, model, speed=None, case_id=None):
     from robots.conti.testing import test, select_cases
 
@@ -144,8 +150,7 @@ def cli():
             run_file.write_text(str(model))
             print(f"Run: {model}")
             return
-        model = Path(run_file.read_text()) if run_file.exists() else select_run()
-        run_cases(command, model, speed, getattr(args, "case_id", None))
+        run_cases(command, selected_run(), speed, getattr(args, "case_id", None))
     except (ValueError, FileNotFoundError, ResetError, EOFError, UnpicklingError) as error:
         parser.error(str(error))
     except KeyboardInterrupt:

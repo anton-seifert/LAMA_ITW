@@ -7,15 +7,43 @@ In der aktiven Projektumgebung direkt eingeben. Im neuen Terminal genügt
 
 | Befehl | Funktion |
 | --- | --- |
+| `model` | Modell wählen und ohne Policy im MuJoCo-Viewer öffnen. `model -l` zeigt nur die Liste |
+| `model 1` | Parametrischer Versuchsarm wie bei `train --arm` |
+| `model 2` | Modell und Motorgrenzen aus der lokalen Config |
+| `model run` | Gespeichertes Modell des mit `rr` gewählten Runs |
+| `model datei.xml` | Eigene XML mit den darin gespeicherten Motorgrenzen öffnen |
+| `python -m robots.conti.settings --rewards` | Lokale Reward-Gewichte und zugehörige Replay-Namen anzeigen |
 | `rr` oder `RR` | Neuesten vollständigen Checkpoint auswählen und Pfad anzeigen |
 | `rr 20261224-224230-smoke` | Bestimmten Run per Zeitstempel wählen, hier ein Beispiel |
 | `speed 05` · `speed 1` | Standardtempo auf 0,5× oder 1× setzen. `speed` zeigt den aktuellen Wert |
 | `diagnostics` · `diagnostics 05` | Alle 20 Diagnosefälle in einem MuJoCo-Fenster |
-| `dia 12` · `dia 12 05` | Diagnosefall 12 als interaktive Browser-Timeline mit Drehmomentkurven |
+| `dia 12` · `dia 12 05` | Diagnosefall 12 mit Drehmomentkurven und aufklappbarem Menü **Rewards** |
 | `score` | 500 Abschlusstests ohne Viewer, mit lokalem Bericht |
 | `tests` · `tests 05` | Dieselben 500 Fälle im Viewer mit Bericht |
 | `train` | Training mit W&B, Validierung und anschließendem Abschlusstest |
 | `train --smoke` | Kurzer Pipeline-Check ohne W&B und Abschlusstest |
+| `train --arm --pilot` | Fünf Module, lokaler PPO-Kurzlauf mit 8.192 Transitions und zwei Validierungen |
+| `train --arm` | Langes Training des Versuchsprofils mit W&B und lokalem Trainingsbudget |
+| `train --arm --smoke --imu-boundary 3` | Zwei IMUs an Spitze und Ende von Modul 3 testen |
+
+**Modell auswählen** · Die ersten beiden Nummern bleiben fest. Danach folgen
+Runs mit Checkpoint (neueste zuerst) und generierte XMLs aus `assets/`.
+Nummern ab 3 können sich ändern. Die Auswahl verändert weder `rr` noch
+die Trainings-Config. Mit Enter ohne Eingabe abbrechen. Die bisherigen
+Befehle `conti-view`, `conti-view --arm` und `conti-view --run` bleiben gültig.
+
+**Zum Abgleichen mit dem echten Roboter** im MuJoCo-Viewer rechts unter
+**Control** die vier Sollmomente in N·m einstellen. Die Reihenfolge ist
+`+X`, `+Y`, `−X`, `−Y`. Änderungen gelten nur im Fenster. Nach Änderungen an XML
+oder Config den Viewer neu starten. Ohne installierten Shortcut öffnet
+`python -m robots.conti.view --arm` den parametrischen Versuchsarm.
+
+**Logs lesen** · Unter `tracking/monitor_logs/` enthalten [`check.txt` und
+`train.txt`](#monitor-logs-lesen) ausgerichtete Spalten und eine Leerzeile je Validierung.
+
+Für den **parametrischen Arm** funktionieren `rr`, `diagnostics` und `dia 12 05`.
+`score` und `tests` setzen das Nominalmodell der 500 Abschlusstests voraus.
+[Modellparameter und Segmentmodell](parametric_model.md)
 
 `05` = 0,5×, `025` = 0,25×, `2` = 2×. Auch `0.5` und `0,5` funktionieren.
 Ein angehängtes Tempo gilt nur für diesen Aufruf. Run und Standardtempo
@@ -147,11 +175,9 @@ python -m shared.render conti --timestamp "$RUN" --mode timeline
 # MP4 in Viertelgeschwindigkeit speichern
 python -m shared.render conti --timestamp "$RUN" --mode video --speed 0.25
 
-# Nur die nominale XML im Viewer öffnen, ohne Policy und ohne Training
-if [ "${XDG_SESSION_TYPE:-}" = wayland ] && [ -n "${DISPLAY:-}" ]; then
-    export PYGLFW_LIBRARY_VARIANT="${PYGLFW_LIBRARY_VARIANT:-x11}"
-fi
-python -m mujoco.viewer --mjcf=assets/continuums_robot.xml
+# Gespeichertes Modell von Hand bewegen, ohne Policy
+rr "$RUN"
+conti-view --run
 ```
 
 `--speed` ändert nur die Wiedergabe. Die Simulation behält ihren Control Step.
@@ -160,7 +186,7 @@ Für den Export auf Linux ohne Display funktioniert bei verfügbarem EGL z. B.
 
 Im nativen Replay zeigt der Viewer eine Kopie des aktuellen Zustands.
 Slider und Mauskräfte ändern den Policy-Lauf dadurch nicht. Für manuelle
-Eingriffe die XML direkt im Viewer öffnen. Die beiden Replay-Befehle wählen
+Eingriffe `conti-view --run` verwenden. Replay und `conti-view` wählen
 auf Wayland mit verfügbarem X11 automatisch X11. Eine explizite Einstellung
 von `PYGLFW_LIBRARY_VARIANT` hat Vorrang.
 
@@ -170,13 +196,24 @@ ihrer Änderungen und des TCP-Zielabstands. In eine Kurve klicken oder den
 Cursor ziehen. Leertaste startet und pausiert, ← und → wechseln den Schritt.
 Der Peak-Button springt zur größten absoluten Drehmomentänderung. Schritt 0 ist
 die eingeschwungene Startpose. Beim Spulen läuft keine neue Simulation.
-`trajectory.npz` enthält die Messwerte und MuJoCo-Zustände ab Reset.
+
+**Rewards** unter den Kurven aufklappen. Die Tabelle zeigt das gespeicherte
+Gewicht und den bereits gewichteten Beitrag jedes Terms am Cursor. Unter
+**Reward trace** einen Term, den gesamten Schritt-Reward oder die Summe bis
+zum Cursor wählen. **Episode total** bleibt die ungekürzte Summe der ganzen
+Episode. Alle Werte sind unnormalisiert und undiskontiert. Schritt 0 ist
+der Reset ohne Reward.
+
+`trajectory.npz` enthält die Messwerte und MuJoCo-Zustände ab Reset. Neue
+Exporte enthalten zusätzlich `reward`, `episode_return`, `reward_components`
+und `reward_names`. Zeile 0 enthält Nullen zur Ausrichtung auf das Startbild.
+Für ältere HTML-Dateien die Timeline mit `dia` neu erzeugen.
 
 ## Tests im Viewer
 
 `diagnostics` zeigt die 20 Diagnosefälle (IDs 1–20) mit der XML und Config des
-gewählten Checkpoints. Die Fälle sind für das Nominal- und Spring-Modell
-kalibriert. `tests` zeigt die 500 festen Abschlusstests (IDs 0–499).
+gewählten Checkpoints. Die Fälle sind für das Nominalmodell, die Spring-Variante
+und `train --arm` separat vermessen. `tests` zeigt die 500 festen Abschlusstests (IDs 0–499).
 Fallnummer, ID und Tempo stehen im Viewer. Beim Schließen endet die Serie.
 Bereits abgeschlossene Fälle stehen im Teilbericht. Der gerade laufende
 Fall zählt nicht. Beide Befehle nutzen denselben Evaluator wie `score`.
@@ -190,13 +227,13 @@ zu vier Sekunden pro Fall.
 ## Einzelne Fälle prüfen
 
 Für frei gewählte JSON-Dateien oder genau einen Fall im nativen Viewer
-stehen die langen Befehle zur Verfügung. Hier erzeugt die lokale Config
-die Diagnosefälle. Sie muss zur Physik des Checkpoints passen.
+stehen die langen Befehle zur Verfügung. Die Diagnosefälle unten verwenden
+die gespeicherte Physik des Checkpoints.
 
 ```bash
 read -rp 'Run-Zeitstempel eingeben: ' RUN
 DIAG="$(mktemp -d)/conti-diagnostics.json"
-python -m robots.conti.diagnostics --output "$DIAG"
+python -m robots.conti.diagnostics --model "logs/conti/$RUN/checkpoint/best_model.zip" --output "$DIAG"
 
 # Diagnosefall 7 im Viewer, Lastwechsel von +X nach −X
 python -m robots.conti.testing --timestamp "$RUN" --cases "$DIAG" --replay-case 7 --speed 0.25
@@ -246,6 +283,7 @@ Vergleichspunkte im untersuchten Drehmomentbereich.
 | --- | ---: | ---: | ---: | ---: |
 | Nominal | 75° | 506,56 mm | 513,56 mm | 7,00 mm |
 | Spring | 15° | 503,82 mm | 562,47 mm | 58,65 mm |
+| Arm | 0° | 452,27 mm | 484,89 mm | 32,62 mm |
 
 Die 50-mm-Zielbereiche überlappen sich. Deshalb in `episodes.csv` zusätzlich
 `final_radial_error_m` vergleichen. Positive Werte bedeuten zu weit außen.
@@ -317,7 +355,11 @@ wenn es fehlgeschlagene Fälle gibt. Alte vollständige Runs unter
 `robots/conti/models/<ALGO>/<timestamp>/` bleiben erreichbar. Für alte
 SAC-Runs bei `testing` ggf. `--algo SAC` oder direkt `--model` verwenden.
 
-- `config_template.py` ist die versionierte Vorlage. `config.py` bleibt lokal.
+- [`config_template.py`](config_template.py) gruppiert die Gewichte mit Formeln,
+  die Episodengrenzen, Roboterparameter, Sensoren, den Reset und das Training.
+  `config.py` bleibt lokal. `python -m robots.conti.settings --rewards` liest
+  auch ältere vollständige Configs ohne Änderungen. Bei `train --arm`
+  überschreibt `arm.py` unter anderem das Biegegewicht mit 100.
   Vor dem Wechsel zu oder von älteren Branches mit getrackter `config.py`
   eine Kopie außerhalb des Repos sichern. Fehlende Keys manuell übernehmen.
 - `config_baseline.py` enthält die gemeinsame Referenz. Tests und `--smoke`
@@ -325,6 +367,63 @@ SAC-Runs bei `testing` ggf. `--algo SAC` oder direkt `--model` verwenden.
 - `n_train_envs` überschreibt bei Bedarf das `PC`-Preset. Für vier Worker
   z. B. `"n_train_envs": 4,` in die lokalen `Settings` eintragen. Das
   Gesamtbudget ist `timesteps_per_env × n_train_envs`. PPO beendet den Rollout.
+
+## Monitor-Logs lesen
+
+Nach jeder Validierung und am Trainingsende entstehen unter
+`tracking/monitor_logs/` zwei Texttabellen. In VS Code den Zeilenumbruch
+bei Bedarf mit `Alt+Z` ausschalten. Die SB3-Dateien `*.monitor.csv` bleiben
+unverändert.
+
+- **`check.txt`** nummeriert die gewerteten Episoden je Eval in der Reihenfolge
+  von `tracking/validation/evaluations.npz`. Schnellere Worker können weitere
+  Episoden abschließen. Diese stehen nur in den CSVs. Bei nicht eindeutigem
+  Return und gleicher Länge stehen fehlende Zusatzwerte als `—` in der
+  Tabelle. Ohne `evaluations.npz` sind nur ungruppierte Rohzeilen verfügbar.
+- **`train.txt`** zählt die abgeschlossenen Trainingsepisoden fortlaufend.
+  Die Summe der Episodenlängen pro Worker ergibt den Vektorschritt am Ende
+  der Episode. Die Eval-Grenzen stammen aus den gespeicherten Transitions.
+- **`Lokal`** zählt ab 1 je Worker. **`Zeit_s`** misst die Zeit seit dessen
+  Monitorstart. **`Delta_a²`** ist die Summe der quadrierten Action-Änderungen
+  des letzten Schritts. **`Return`** umfasst die ganze Episode.
+
+Bestehende Runs lassen sich nachträglich formatieren. Mit `--output` bleiben
+auch die Texttabellen außerhalb des Runs.
+
+```bash
+read -rp 'Run-Zeitstempel eingeben: ' RUN
+python -m robots.conti.monitor "logs/conti/$RUN" --output "$(mktemp -d)"
+```
+
+Für die Rohdateien in VS Code bietet [Rainbow CSV](https://marketplace.visualstudio.com/items?itemName=mechatroner.rainbow-csv)
+über `Strg+Umschalt+P` den Befehl **Virtual Align CSV Columns**. Er richtet
+nur die Anzeige aus. Für die erste Metadatenzeile `rainbow_csv.comment_prefix`
+auf `#` setzen.
+
+## Fünf Module mit Kompression
+
+```bash
+python -m robots.conti.arm_check --xml /tmp/conti-arm.xml
+python -m mujoco.viewer --mjcf=/tmp/conti-arm.xml
+train --arm --pilot
+rr
+dia 7 05
+```
+
+`arm_check` schreibt nur neue Dateien. Ohne `--xml` prüft es temporär.
+Das Profil verwendet fünf Module à 100 mm und 28 g mit je drei Elementen.
+Eine Action entspricht 100 × 100 µs. −1, 0 und +1 ergeben 0, 0,005 und 0,010 N·m.
+Das Reset-Maximum liegt bei 0,0075 N·m. Die 45° pro Modul sind ein Soft Limit
+im Reward. Die Biegesteifigkeit und Dämpfung stammen aus dem
+[unbestätigten Versuch](../../docs/experiments/conti-upright.md).
+
+Das Profil setzt die Modellparameter, das 50-mm-Ziel und die IMU-Auswahl selbst.
+Der Startabstand zum Ziel liegt über 55 mm. Vor dem Training werden 12 Trainingsziele
+und 8 separate Validierungsziele eingeschwungen und mit dem Run gespeichert.
+`--imu-boundary 1` bis `4` ergänzt eine lokale IMU nach dem gewählten Modul.
+`--pilot` und `--smoke` verwenden die versionierte Baseline ohne W&B.
+Die normale Variante `train --arm` übernimmt Algorithmus, Worker und Budget
+aus der lokalen Config. Alle drei überspringen den nominalen Abschlusstest.
 
 ## Modell und Policy
 

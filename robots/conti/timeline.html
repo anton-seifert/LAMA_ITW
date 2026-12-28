@@ -36,8 +36,28 @@
   #speed {width:112px}
   .speed {display:flex;align-items:center;gap:9px}
   #rate {min-width:5ch}
+  details {margin-bottom:20px}
+  summary {cursor:pointer;padding:12px 16px;font-weight:600}
+  summary::marker {color:var(--accent)}
+  summary:focus-visible {outline:2px solid white;outline-offset:-3px}
+  summary output {margin-left:6px;color:var(--accent)}
+  .score {display:inline-block;margin-left:20px;white-space:nowrap}
+  .reward-grid {display:grid;grid-template-columns: minmax(0,1fr) minmax(0,1.15fr);
+                border-top:1px solid var(--line);gap:20px;padding:12px 16px}
+  .reward-grid section {min-height:210px;padding:0}
+  .reward-grid .plot {margin-top:8px}
+  select {font:inherit;background:#203042;border:1px solid #405068;border-radius:6px;padding:5px}
+  table {border-collapse:collapse;font:13px/1.5 ui-monospace,monospace;text-align:right}
+  th,td {padding:4px 0 4px 10px;border-bottom:1px solid var(--line)}
+  th {font-weight:500;color:var(--muted)}
+  th:first-child {text-align:left;padding-left:0;overflow-wrap:anywhere}
+  tfoot th,tfoot td {border:0;font-weight:600;color:var(--accent)}
+  .positive {color:var(--accent)}
+  .negative {color:#ffb858}
   footer {border-top:1px solid var(--line);padding-top:16px}
   @media(max-width:900px){.grid{grid-template-columns:1fr;gap:12px}.plots{grid-template-rows:repeat(3,154px)}
+    .reward-grid{grid-template-columns:minmax(0,1fr);padding:10px;gap:14px}
+    .score{margin-left:10px}table{font-size:12px}th,td{padding-left:6px}
     #pose{max-height:42vh}.values{font-size:12px}nav{gap:7px}.transport,section{padding:10px}}
 </style>
 <main>
@@ -69,6 +89,27 @@
         <div class="plot"><canvas aria-label="Distance to target by time"></canvas></div></section>
     </div>
   </div>
+  <details id="rewards" class="card">
+    <summary>Rewards
+      <span class="score label">Step reward<output id="stepReward"></output></span>
+      <span class="score label">Return so far<output id="runningReturn"></output></span>
+      <span class="score label">Episode total<output id="episodeTotal"></output></span>
+    </summary>
+    <div class="reward-grid">
+      <table aria-label="Weighted reward contributions at the cursor">
+        <thead><tr><th>Component</th><th>Weight</th><th>Step</th><th>So far</th></tr></thead>
+        <tbody id="terms"></tbody>
+        <tfoot><tr><th id="rewardStep"></th><td></td><td id="totalStep"></td><td id="totalSoFar"></td></tr></tfoot>
+      </table>
+      <section>
+        <div class="row"><label for="channel" class="label">Reward trace</label>
+          <select id="channel"><option>Step reward</option><option>Return so far</option></select>
+        </div>
+        <div class="plot"><canvas aria-label="Selected reward by time"></canvas></div>
+        <div class="label">Values include their weights. The return adds the raw step rewards without discounting.</div>
+      </section>
+    </div>
+  </details>
   <footer>
     <button id="peak"></button>
     <span class="label">Drag any graph to seek. Space plays or pauses. ← and → step through the recording.</span>
@@ -86,6 +127,37 @@
   const series = [data.torque_nm, data.delta_nm, data.distance_m.map(v => [1000 * v])];
   const plots = Array.from(document.querySelectorAll('canvas'));
   const left = 54, right = 12;
+  const rewardLabel = value => value === 0 ? '0' :
+    (Math.abs(value) < .001 || Math.abs(value) >= 1e6 ? value.toExponential(2) : value.toFixed(3));
+  const terms = data.reward_names.map((name, k) => {
+    const row = el('terms').insertRow();
+    const label = document.createElement('th');
+    label.scope = 'row';
+    label.textContent = name;
+    row.append(label);
+    row.insertCell().textContent = data.weights[name] ?? '—';
+    const current = row.insertCell(), cumulative = row.insertCell();
+    const values = data.reward_components.map(parts => parts[k]);
+    let sum = 0;
+    const running = values.map(value => sum += value);
+    el('channel').add(new Option(name));
+    return {current, cumulative, values, running};
+  });
+  el('episodeTotal').textContent = rewardLabel(data.episode_return[end]);
+  function showRewards() {
+    const step = index ? rewardLabel(data.reward[index]) : '—';
+    el('stepReward').textContent = index ? step : 'Reset';
+    el('runningReturn').textContent = rewardLabel(data.episode_return[index]);
+    el('rewardStep').textContent = index ? 'Total · Step ' + index : 'Reset';
+    el('totalStep').textContent = step;
+    el('totalSoFar').textContent = el('runningReturn').textContent;
+    terms.forEach(({current, cumulative, values, running}) => {
+      const value = values[index];
+      current.textContent = index ? rewardLabel(value) : '—';
+      current.className = value > 0 ? 'positive' : value < 0 ? 'negative' : '';
+      cumulative.textContent = rewardLabel(running[index]);
+    });
+  }
   let index = 0, speed = data.speed, playing = false, started, offset, timer;
   el('case').textContent = data.caseId === null ? 'Random start' : 'Case ' + data.caseId;
   el('position').max = end;
@@ -100,7 +172,17 @@
     const max = Math.max(j === 2 ? goal : 0.0001, ...rows.flat().map(Math.abs)) * 1.08;
     return [j === 1 ? -max : 0, max];
   });
-  const readouts = plots.map((canvas, j) => {
+  function selectReward() {
+    const selected = el('channel').selectedIndex;
+    const values = selected === 0 ? data.reward : selected === 1 ? data.episode_return : terms[selected - 2].values;
+    // The settled frame precedes the first action. Only the return starts at zero.
+    series[3] = values.map((value, i) => i || selected === 1 ? [value] : []);
+    const low = Math.min(0, ...values), high = Math.max(0, ...values);
+    const pad = (high - low || 1) * .08;
+    ranges[3] = [low - pad, high + pad];
+    draw(plots[3], 3);
+  }
+  const readouts = plots.slice(0, 3).map((canvas, j) => {
     const container = canvas.closest('section').querySelector('.values');
     const labels = j === 2 ? ['TCP', 'Goal'] : channels;
     return labels.map((name, k) => {
@@ -114,6 +196,7 @@
     });
   });
   function draw(canvas, j) {
+    if (j === 3 && !el('rewards').open) return;
     const {width:w, height:h} = canvas.getBoundingClientRect(), ratio = window.devicePixelRatio || 1;
     const width = w - left - right, height = h - 32;
     if (width <= 0 || height <= 0) return;
@@ -133,7 +216,8 @@
     c.textAlign = 'right';
     [low, (low + high) / 2, high].forEach(value => {
       line(left, y(value), w - right, y(value), '#344354');
-      c.fillText(value.toFixed(j === 2 ? 0 : 3), left - 6, y(value) + 4);
+      const tick = j === 3 ? Number(value.toPrecision(3)).toString() : value.toFixed(j === 2 ? 0 : 3);
+      c.fillText(tick, left - 6, y(value) + 4, left - 10);
     });
     const intervals = Math.min(end, width < 330 ? 2 : 4);
     for (let i = 0; i <= intervals; i++) {
@@ -145,14 +229,14 @@
       c.setLineDash([6, 4]); line(left, y(goal), w - right, y(goal), colors[3]); c.setLineDash([]);
     }
     const rows = series[j];
-    rows[0].forEach((_, k) => {
+    rows[end].forEach((_, k) => {
       c.strokeStyle = colors[k]; c.lineWidth = 1.8; c.beginPath();
-      rows.forEach((v, i) => c.lineTo(x(i), y(v[k]))); c.stroke();
+      rows.forEach((v, i) => {if (v.length) c.lineTo(x(i), y(v[k]))}); c.stroke();
     });
     c.lineWidth = 1.3; line(x(index), 7, x(index), 12 + height, '#f4f8fc');
     rows[index].forEach((value, k) => {
       c.fillStyle = colors[k]; c.beginPath(); c.arc(x(index), y(value), 3.4, 0, 2 * Math.PI); c.fill();
-      readouts[j][k](value);
+      if (j !== 3) readouts[j][k](value);
     });
     if (j === 2) readouts[j][1](goal);
   }
@@ -165,6 +249,7 @@
     el('prev').disabled = index === 0;
     el('next').disabled = index === end;
     el('play').textContent = playing ? 'Pause' : index === end ? 'Replay' : 'Play';
+    showRewards();
     plots.forEach(draw);
   }
   function seek(step) {
@@ -200,14 +285,20 @@
     canvas.onpointermove = e => {if (canvas.hasPointerCapture(e.pointerId)) jump(e)};
   });
   document.addEventListener('keydown', e => {
-    if (e.target.tagName === 'INPUT' || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.target.matches('input, select') || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.target.matches('summary') && e.code === 'Space') return;
     if (e.key === 'ArrowLeft') seek(index - 1);
     else if (e.key === 'ArrowRight') seek(index + 1);
     else if (e.code === 'Space') toggle();
     else return;
     e.preventDefault();
   });
-  new ResizeObserver(() => plots.forEach(draw)).observe(document.querySelector('.plots'));
+  el('channel').onchange = selectReward;
+  el('rewards').ontoggle = () => draw(plots[3], 3);
+  selectReward();
+  const observer = new ResizeObserver(() => plots.forEach(draw));
+  observer.observe(document.querySelector('.plots'));
+  observer.observe(document.querySelector('.reward-grid .plot'));
   show(0);
 </script>
 </html>

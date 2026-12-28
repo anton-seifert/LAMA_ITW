@@ -110,11 +110,17 @@ class MetricTests(unittest.TestCase):
         model.get_vec_normalize_env.return_value = None
         model.predict.return_value = (None, None)
         run = Mock(disabled=False)
+        refresh = self.enterContext(patch("robots.conti.tracking.write_tables"))
         callback = ValidationCallback(env, run=run, eval_freq=2, n_eval_episodes=5, warn=False,
-                                      verbose=0, fixed_seed=1111)
+                                      verbose=0, fixed_seed=1111, monitor_run=Path("demo"))
         callback.init_callback(model)
         for model.num_timesteps in (8, 16, 24, 32):
             self.assertTrue(callback.on_step())
+            self.assertEqual(refresh.call_count, model.num_timesteps // 16)
+        refresh.side_effect = ValueError("Incomplete row")
+        with self.assertWarnsRegex(UserWarning, "Incomplete row"):
+            callback.on_training_end()
+        self.assertEqual(refresh.call_args_list, [call(Path("demo"))] * 3)
         self.assertEqual(run.log.call_args_list, [
             call({"validation/success_rate": 0.4, "validation/transitions": 16}),
             call({"validation/success_rate": 0.4, "validation/transitions": 32}),
