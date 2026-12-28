@@ -25,6 +25,11 @@ class ArmTests(unittest.TestCase):
         self.base = get_config()
         self.config = arm_config(self.base, self.folder / "arm.xml")
 
+    def reference(self):
+        # These historical stress and pose thresholds were measured at 10 mN·m.
+        params = Path(__file__).resolve().parents[1] / "robots/conti/arm_reference.json"
+        return arm_config(self.base, self.folder / "reference.xml", parameters=params)
+
     def test_trial_and_soft_limits(self):
         with RobotWorldEnv(self.config) as env:
             m, d = env.model, env.data
@@ -39,14 +44,17 @@ class ArmTests(unittest.TestCase):
             angles, penalty = env.bending.measure(d)
             np.testing.assert_allclose(angles, [50, 50, 45, 0, 0], atol=1e-10)
             self.assertAlmostEqual(penalty, -200 * np.deg2rad(5) ** 2)
+        with RobotWorldEnv(self.reference()) as env:
             result = stress(env, 786321)
             self.assertTrue(result["passed"], result)
+            self.assertEqual(result["max_control_torque_nm"], .01)
             self.assertEqual(result["peak_extension_um"], 0.)
             self.assertLess(result["peak_compression_mm"], 17.)
 
     def test_command_saturation_snapshot_and_dual_imu(self):
         with self.assertRaisesRegex(ValueError, "operating_limit_nm"):
-            RobotWorldEnv(dict(self.base, robot_model_path=self.config["robot_model_path"]))
+            RobotWorldEnv(dict(self.base, robot_model_path=self.config["robot_model_path"],
+                               max_control_torque_nm=TORQUE_NM + .1))
         for boundary in (0, 5, True, 1.1):
             with self.assertRaisesRegex(ValueError, "imu_boundary"):
                 generate_xml(imu_boundary=boundary)
@@ -58,7 +66,7 @@ class ArmTests(unittest.TestCase):
         with RobotWorldEnv(config) as env:
             options = {"target_pos": [.1, 0, .45], "start_torque": [0] * 4}
             with self.assertRaisesRegex(ValueError, "start_torque"):
-                env.reset(options=dict(options, start_torque=[.1] * 4))
+                env.reset(options=dict(options, start_torque=[TORQUE_NM + .1] * 4))
             obs, _ = env.reset(seed=33, options=options)
             self.assertEqual(obs["sensors"].shape, (12,))
             obs, reward, _, _, info = env.step([100, -2, 0, 1])
@@ -77,7 +85,7 @@ class ArmTests(unittest.TestCase):
     def test_trial_diagnostics_and_suite_separation(self):
         with self.assertRaisesRegex(ValueError, "nominal"):
             load_cases(config=self.config)
-        cases = generate_diagnostics(self.config)["cases"]
+        cases = generate_diagnostics(self.reference())["cases"]
         self.assertEqual([r["case_id"] for r in cases], list(range(1, 21)))
         self.assertEqual([r["case_id"] for r in cases if r["initial_distance_m"] < .05], [13, 14])
         self.assertTrue(.045 <= cases[13]["initial_distance_m"] <= .049)
@@ -91,6 +99,7 @@ class ArmTests(unittest.TestCase):
         self.assertEqual(len({(tuple(r["start_torque"]), tuple(r["target_pos"])) for r in cases}), 20)
 
     def test_disjoint_reachable_goals(self):
+        self.config = self.reference()
         add_targets(self.config)
         train = self.config["training_targets_m"]
         validation = self.config["validation_targets_m"]

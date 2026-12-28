@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, Mock, patch
 import numpy as np
 
 from robots.conti import shortcuts, testing, view
+from robots.conti.arm import TORQUE_NM
 from robots.conti.config_baseline import get_config
 from robots.conti.replay import ViewerPlayback
 from robots.conti.runtime import make_envs, record_checkpoint
@@ -94,7 +95,7 @@ class ShortcutTests(unittest.TestCase):
             with patch.object(sys, "argv", ["conti-view", "--arm"]):
                 view.cli()
             trial = launch.call_args.args[0]
-            np.testing.assert_array_equal(trial.actuator_ctrlrange[:, 1], .01)
+            np.testing.assert_array_equal(trial.actuator_ctrlrange[:, 1], TORQUE_NM)
             self.assertAlmostEqual(trial.opt.timestep, .0001)
             saved = self.root / "checkpoint/best_model.zip"
             with patch.object(shortcuts, "select_run", return_value=saved), \

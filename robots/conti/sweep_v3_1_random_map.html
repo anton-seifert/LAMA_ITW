@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Conti · V3.1 Randomvergleich</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b1725;color:#eff8ff;font:15px/1.45 system-ui,sans-serif}
+main{max-width:1180px;margin:auto;padding:clamp(14px,3vw,30px)}h1{font-size:clamp(24px,3.8vw,38px);margin:7px 0}
+p,small{color:#b4c6d9;margin:6px 0 16px}.tag{color:#48e2c2;letter-spacing:2px;font:bold 13px monospace}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 315px;gap:15px}.panel{border-radius:16px;background:#12253a;padding:15px}
+canvas{display:block;width:100%;border-radius:12px;background:#102238}
+select{border:1px solid #41627a;padding:8px 11px;border-radius:8px;color:inherit;background:#18344c;cursor:pointer;font:inherit}
+.legend{display:flex;gap:12px;flex-wrap:wrap;color:#b4c6d9;font-size:13px;margin:9px 0}.swatch{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px}
+.metric{display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px solid #263d53;font-variant-numeric:tabular-nums}.metric b{text-align:right}
+hr{border:none;border-top:1px solid #385169;margin:16px 0}.muted{color:#8fa7bc;font-size:12px}
+@media(max-width:850px){.grid{grid-template-columns:1fr}.panel{padding:12px}}
+</style>
+<main>
+<div class="tag">CONTI &nbsp; / &nbsp; SWEEP V3.1 · RANDOM 2D</div>
+<h1>Gepaarter Vergleich bei gleichem Control-Budget</h1>
+<p>Jede Linie zeigt eine direkt simulierte XZ-TCP-Spur über 2.000 Control-Schritte. Die markierte obere Zone ist r=20–75 mm, z=420–500 mm. Gedrehte 3D-Zellen sind Schätzungen aus dem gemessenen radialen Höhenprofil.</p>
+<div class="grid"><section class="panel">
+<label for="variant">Verfahren </label> <select id="variant"></select>
+<canvas id="map" width="1100" height="680" aria-label="Direkt gemessene XZ-Bahnen mit fester Achsenskalierung"></canvas>
+<div class="legend" id="legend"></div>
+<small>Feste Achsen: x = −500…500 mm, z = −100…500 mm. Die drei Seeds sind gepaart über alle Verfahren.</small>
+</section><aside class="panel">
+<div id="metrics"></div><hr><strong>Beste Einzelkombination</strong><div id="best"></div>
+<hr><strong>Alte random_2d-Spur · obere Lücke</strong><div id="old"></div>
+<small class="muted">Replay-Daten und Einzelspuren liegen neben dieser Karte. Keine Trainings- oder Bestandskarte wird verändert.</small>
+</aside></div>
+</main>
+<script>
+const data=RANDOM_V3_1_DATA,el=id=>document.getElementById(id),canvas=el('map'),ctx=canvas.getContext('2d');
+const colors=['#4ce0c7','#ffbd5b','#9c9bff'];
+const fmt=x=>Number(x||0).toLocaleString('de-DE',{maximumFractionDigits:2});
+for(const [key,value] of Object.entries(data.paired_seed_summary)){const o=document.createElement('option');o.value=key;o.textContent=value.label;el('variant').append(o)}
+function metricLine(box,label,value){const row=document.createElement('div');row.className='metric';const a=document.createElement('span'),b=document.createElement('b');a.textContent=label;b.textContent=value;row.append(a,b);box.append(row)}
+function draw(){const key=el('variant').value,summary=data.paired_seed_summary[key],paths=data.plot.filter(x=>x.variant===key),w=canvas.width,h=canvas.height,pad=62;
+ const px=x=>pad+(x+500)*(w-2*pad)/1000,py=z=>pad+(500-z)*(h-2*pad)/600;
+ ctx.clearRect(0,0,w,h);ctx.font='14px system-ui';ctx.lineWidth=1;
+ ctx.fillStyle='rgba(255,176,77,.16)';for(const sign of [-1,1])ctx.fillRect(px(sign*75),py(500),px(sign*20)-px(sign*75),py(420)-py(500));
+ ctx.strokeStyle='#385169';ctx.fillStyle='#b4c6d9';ctx.beginPath();
+ for(let x=-500;x<=500;x+=100){ctx.moveTo(px(x),py(-100));ctx.lineTo(px(x),py(500));ctx.fillText(String(x),px(x)-14,h-22)}
+ for(let z=-100;z<=500;z+=100){ctx.moveTo(px(-500),py(z));ctx.lineTo(px(500),py(z));ctx.fillText(String(z),8,py(z)+4)}ctx.stroke();
+ ctx.fillStyle='#b4c6d9';ctx.fillText('x (mm)',w-85,h-22);ctx.fillText('z (mm)',pad,22);
+ const legend=el('legend');legend.replaceChildren();paths.forEach((trace,index)=>{const span=document.createElement('span');span.textContent=`Seed ${trace.seed}`;span.style.color=colors[index%colors.length];legend.append(span);
+  ctx.beginPath();for(let i=0;i<trace.points_mm.length;i++){const [x,z]=trace.points_mm[i];if(i===0)ctx.moveTo(px(x),py(z));else ctx.lineTo(px(x),py(z))}ctx.strokeStyle=colors[index%colors.length];ctx.lineWidth=1.5;ctx.globalAlpha=.85;ctx.stroke();ctx.globalAlpha=1});
+ const box=el('metrics');box.replaceChildren();metricLine(box,'Control-Budget je Seed',summary.n+' × '+data.control_budget);
+ const labels=[['upper_signed_cells','Gemessene XZ-Zellen oberhalb'],['new_vs_slow_fast_cells','Neu gegenüber langsam+schnell'],['rotated_estimated_3d_voxels','Rotierte geschätzte 3D-Voxel'],['upper_gap_observed','Zellen in oberer Lücke / 48'],['outer_r350_cells','Zellen bei r ≥350 mm'],['runtime_s','Messzeit je Seed']];
+ for(const [field,label] of labels){const unit=field==='runtime_s'?' s':' Zellen',mean=summary.mean[field],sd=summary.std[field];metricLine(box,label,`${fmt(mean)} ± ${fmt(sd)}${unit}`)}
+ const best=data.best_seed_combination,b=el('best');b.replaceChildren();if(best){metricLine(b,'Verfahren',data.paired_seed_summary[best.variant].label);metricLine(b,'Seed',best.seed);metricLine(b,'Obere Lücke',`${best.upper_gap_observed}/48`);metricLine(b,'Neue XZ-Zellen',best.new_vs_slow_fast_cells);if(best.best_upper_gap){metricLine(b,'TCP bei höchstem Treffer',`${best.best_upper_gap.tcp_mm[0]} / ${best.best_upper_gap.tcp_mm[2]} mm`);metricLine(b,'Motorwerte M1…M4',best.best_upper_gap.motor_mnm.map(fmt).join(' / ')+' mN·m')}}
+ const old=data.old_random_2d_gap_commands,o=el('old');o.replaceChildren();metricLine(o,'Treffer-Control-Steps',old.control_steps_in_gap);metricLine(o,'Einzigartige Zielzellen',old.unique_gap_cells);metricLine(o,'Schrittbereiche',old.hit_step_ranges.map(r=>`${r[0]}–${r[1]}`).join(', '));metricLine(o,'Motor-Minimum',old.motor_min_mnm.map(fmt).join(' / ')+' mN·m');metricLine(o,'Motor-Maximum',old.motor_max_mnm.map(fmt).join(' / ')+' mN·m');
+ for(const row of old.rounded_1mNm_command_counts.slice(0,5))metricLine(o,`${row.controls} Steps`,row.motor_mnm.map(fmt).join(' / ')+' mN·m')}
+el('variant').onchange=draw;draw();
+</script>
+</html>

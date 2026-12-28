@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Conti · Arbeitsraum der Armspitze</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b1725;color:#eff8ff;font:16px/1.45 system-ui,sans-serif}
+main{max-width:1180px;margin:auto;padding:clamp(14px,3vw,36px)}
+h1{font-size:clamp(24px,3.8vw,40px);margin:7px 0}
+p,small{color:#b4c6d9;margin:6px 0 16px}
+small{font-size:14px;display:block;margin:10px 0}
+.tag{color:#48e2c2;letter-spacing:2px;font:bold 13px monospace}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 278px;gap:16px}
+aside,canvas{border-radius:16px;background:#12253a}
+canvas{display:block;width:100%;touch-action:none;cursor:crosshair}
+aside{padding:18px}
+button{border:1px solid #41627a;padding:8px 11px;border-radius:8px;color:inherit;background:#18344c;cursor:pointer;font:inherit;font-size:14px}
+button:hover,button[aria-pressed=true]{border-color:#47e3c2;color:#65f0d7;background:#143f48}
+label{display:flex;align-items:center;gap:8px;margin:10px 0;font-size:15px}
+label b{margin-left:auto;font-weight:500;font-variant-numeric:tabular-nums}
+input{width:18px;height:18px}
+input[type=range]{width:100%;accent-color:#47e3c2}
+hr{border:none;border-top:1px solid #385169;margin:16px 0}
+#stats{font-size:22px;font-weight:bold}
+.tools{display:flex;gap:7px;flex-wrap:wrap;margin:8px 0}
+#pick{min-height:44px}
+#excluded{color:#c6ccd8}
+#help{margin-bottom:0}
+@media(max-width:780px){.grid{grid-template-columns:minmax(0,1fr)}aside{padding:12px 18px}button{font-size:13px}}
+</style>
+<main>
+<div class="tag">CONTI &nbsp; / &nbsp; TCP-SWEEP</div>
+<h1>Arbeitsraum der Armspitze</h1>
+<div id="profiles" class="tools"></div>
+<p id="desc"></p>
+<div class="grid">
+<section>
+<div class="tools" id="views">
+<button id="radial">Höhe und Reichweite</button><button id="iso">3D</button>
+<button id="top">Von oben</button><button id="side">Von vorn</button>
+<button id="zoom">Ausschnitt</button>
+</div>
+<canvas id="map" width="1200" height="920" aria-label="Besuchte Zellen relativ zur Base"></canvas>
+<small id="help"></small>
+</section>
+<aside>
+<div id="stats"></div><small>sichtbare Zielvoxel</small>
+<div id="filters"></div>
+<div class="tools"><button id="test">Nur Test</button><button id="all">Alle Ziele</button></div>
+<div id="excluded"></div>
+<hr>
+<strong>Höhe über der Base</strong>
+<input type="range" min="0" value="0" id="level" aria-label="Höhenschicht">
+<div id="height"></div>
+<small id="pick" aria-live="polite"></small>
+<hr>
+<small id="starts"></small>
+</aside>
+</div>
+<small>Ein Punkt zeigt die Mitte eines durchfahrenen Voxels. Auch kurze Lastwechsel zählen.
+Die Messung zeigt keine Haltezeiten. Ein Ziel wird innerhalb des gewählten Würfels und der oberen Halbkugel gezogen.</small>
+</main>
+<script>
+const profiles=WORKSPACE_DATA;
+const el=id=>document.getElementById(id), c=el('map'), ctx=c.getContext('2d');
+const num=n=>n.toLocaleString('de-DE',{maximumFractionDigits:3});
+const colors=['#49deca','#ffc165','#ff8198','#b29dff','#66adff','#8593a6'];
+const groups=['train','fixed','random','extended','test','excluded'];
+const names=['Training','Fest','Wechselnd','Erweitert','Abschlusstest','Unter der Base'];
+let data,mm,radius,cells,levels,checks,hits,scale;
+let mode='radial',yaw=-.52,pitch=.8,down=null,zoom=false;
+
+function load(index){
+    data=profiles[index];
+    mm=data.edge_m*1000;
+    radius=data.radius_m*1000;
+    const pools={...data.splits,excluded:data.excluded};
+    cells=groups.flatMap((key,j)=>pools[key].map(([x,y,z])=>[(x+.5)*mm,(y+.5)*mm,(z+.5)*mm,j,z]));
+    levels=Array.from(new Set(cells.map(a=>a[4]))).sort((a,b)=>a-b);
+    el('filters').replaceChildren();
+    el('excluded').replaceChildren();
+    checks=groups.map((key,j)=>{
+        const label=document.createElement('label');
+        label.innerHTML='<input type="checkbox" checked style="accent-color:'+colors[j]+'"><span style="color:'+colors[j]+'">'+names[j]+'</span><b>'+num(pools[key].length)+'</b>';
+        if(j<5) el('filters').append(label);
+        else if(data.excluded.length){
+            el('excluded').append(label);
+            const note=document.createElement('small');
+            note.textContent='Grau markierte Voxel sind für alle Ziele gesperrt.';
+            el('excluded').append(note);
+        }
+        label.firstChild.onchange=reset;
+        return label.firstChild;
+    });
+    el('level').value=0;
+    el('level').max=levels.length;
+    el('desc').textContent=(data.source_limit!==null?'Übertragene Karte · ':'')+
+        num(data.limit)+' N·m je Motor  ·  '+num(radius)+' mm Armlänge  ·  '+num(mm)+' mm Raster  ·  '+
+        num(data.occupied)+' von '+num(data.total)+' Zellen in der oberen Halbkugel besucht';
+    el('starts').textContent='Bei '+data.below+' von '+data.starts+' gespeicherten Startposen liegt der TCP unter der Base. Das Ziel liegt immer bei z ≥ 0.';
+    [...el('profiles').children].forEach((b,j)=>b.setAttribute('aria-pressed',j===index));
+    zoom=false;
+    reset();
+}
+
+function line(x1,y1,x2,y2,col='#345069'){
+    ctx.strokeStyle=col;
+    ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();
+}
+function text(x,y,t,align='left',col='#c6d9ec'){
+    ctx.fillStyle=col;ctx.textAlign=align;ctx.fillText(t,x,y);
+}
+function range(){
+    const a=cells.filter(p=>p[3]!==5 || checks[5].checked);
+    const bound=a.reduce((r,[x,y,z])=>[Math.max(r[0],Math.hypot(x,y)+mm/2),
+        Math.min(r[1],z-mm/2),Math.max(r[2],z+mm/2)],[0,Infinity,-Infinity]);
+    if(zoom) return bound;
+    return [radius,Math.min(0,bound[1]),radius];
+}
+function meridian([rad,lo,hi]){
+    const s=scale=Math.min(920/rad,690/(hi-lo));
+    const x0=600-s*rad/2,y0=455+s*(hi+lo)/2;
+    const project=(x,y,z)=>[x0+s*Math.hypot(x,y),y0-s*z,0];
+    const x1=x0+s*rad, bottom=y0-s*lo,top=y0-s*hi;
+    for(let i=0;i<=5;i++){
+        const x=x0+i*rad*s/5;
+        line(x,bottom,x,top);
+        text(x,bottom+38,num(Math.round(i*rad/5)),'center');
+    }
+    const step=zoom?(hi-lo)/5:radius/5;
+    for(let i=zoom?0:Math.ceil(lo/step);i<=5;i++){
+        const value=(zoom?lo:0)+i*step,y=y0-value*s;
+        line(x0,y,x1,y);
+        text(x0-17,y+8,num(Math.round(value)),'right');
+    }
+    text(36,51,'Höhe z [mm]');
+    text(600,888,'Abstand zur Mittelachse r [mm]','center');
+    if(!zoom){
+        const r=s*radius;
+        ctx.strokeStyle='#7fa0bd';ctx.beginPath();ctx.arc(x0,y0,r,-Math.PI/2,0);ctx.stroke();
+        for(const deg of [0,30,60,90]){
+            const a=deg*Math.PI/180;
+            line(x0,y0,x0+r*Math.sin(a),y0-r*Math.cos(a),'#608098');
+            const tx=x0+(r+44)*Math.sin(a),ty=y0-(r+44)*Math.cos(a);
+            text(tx+(deg===0?36:0),ty+7,deg+'°','center','#9fc6e5');
+        }
+        text(x0-45,y0+8,'Base','right','#f8c56d');
+    }
+    if(lo<=0)line(x0,y0,x1,y0,'#ffcb7a');
+    el('help').textContent='Alle Zugrichtungen sind zusammengefasst. 0° liegt senkrecht über der Base, 90° auf Base-Höhe. Der Winkel beschreibt die Linie von der Base zum TCP. Für einzelne Richtungen die 3D-Ansicht wählen.';
+    return project;
+}
+function spatial([rad,lo,hi]){
+    const mid=(lo+hi)/2, s=scale=Math.min(480/rad,390/Math.hypot(rad,(hi-lo)/2));
+    function project(x,y,z){
+        const a=x*Math.cos(yaw)-y*Math.sin(yaw), b=x*Math.sin(yaw)+y*Math.cos(yaw);
+        return [600+s*a,465-s*(b*Math.sin(pitch)+(z-mid)*Math.cos(pitch)),
+                b*Math.cos(pitch)-(z-mid)*Math.sin(pitch)];
+    }
+    const gridZ=zoom?mid:0;
+    function segment(a,b,col,label){
+        const p=project(...a),q=project(...b);
+        line(p[0],p[1],q[0],q[1],col);
+        if(label)text(q[0]+7,q[1]-7,label);
+    }
+    for(let i=-5;i<=5;i++){
+        const t=i*rad/5,v=Math.sqrt(Math.max(0,rad**2-t**2));
+        segment([t,-v,gridZ],[t,v,gridZ]);segment([-v,t,gridZ],[v,t,gridZ]);
+    }
+    if(!zoom){
+        for(const az of [0,Math.PI/2,Math.PI,3*Math.PI/2]){
+            const shell=t=>[rad*Math.cos(t)*Math.cos(az),rad*Math.cos(t)*Math.sin(az),rad*Math.sin(t)];
+            const base=t=>[rad*Math.cos(t+az),rad*Math.sin(t+az),0];
+            for(let i=0;i<40;i++){
+                const t=i*Math.PI/80,u=(i+1)*Math.PI/80;
+                segment(shell(t),shell(u),'#486887');
+                segment(base(t),base(u),'#617a94');
+            }
+        }
+    }
+    segment([-rad,0,gridZ],[rad,0,gridZ],'#80a2bb','+X');
+    if(Math.abs(pitch)>.1)segment([0,-rad,gridZ],[0,rad,gridZ],'#80a2bb','+Y');
+    if(pitch<1.46)segment([0,0,lo],[0,0,hi],'#80a2bb','+Z');
+    text(36,52,'Rasterabstand '+num(Math.round(rad/5))+' mm');
+    text(36,879,'Höhe '+num(Math.round(lo))+' bis '+num(Math.round(hi))+' mm');
+    el('help').textContent='Ziehen zum Drehen. Zellmitte anklicken für Koordinaten. Der Höhenregler zeigt eine einzelne Schicht.';
+    return project;
+}
+function draw(){
+    ctx.clearRect(0,0,c.width,c.height);ctx.font=(c.clientWidth<500?'32':'25')+'px system-ui';ctx.lineWidth=2;
+    const L=+el('level').value,z0=levels[L-1];
+    el('height').textContent=L?num(mm*z0)+' bis '+num(mm*(z0+1))+' mm':'Alle Schichten';
+    const project=mode==='radial'?meridian(range()):spatial(range());
+    hits=cells.filter(a=>checks[a[3]].checked&&(!L||a[4]===z0)).map(a=>[...project(...a),a]);
+    if(mode!=='radial')hits.sort((a,b)=>b[2]-a[2]);
+    const size=Math.max(2,mm*scale*.41);
+    ctx.globalAlpha=L ? .95 : .82;
+    for(const [x,y,,a] of hits){
+        ctx.fillStyle=colors[a[3]];
+        ctx.beginPath();ctx.arc(x,y,size,0,2*Math.PI);ctx.fill();
+    }
+    ctx.globalAlpha=1;
+    el('stats').textContent=num(hits.filter(h=>h[3][3]!==5).length)+' / '+num(data.occupied);
+}
+function reset(){
+    el('pick').textContent='Zellmitte anklicken für die Koordinaten.';
+    for(const id of ['iso','top','side','radial','zoom'])
+        el(id).setAttribute('aria-pressed',id==='zoom'?zoom:mode===id);
+    draw();
+}
+el('level').oninput=reset;
+for(const [id,a,b] of [['radial',0,0],['iso',-.52,.8],['top',0,Math.PI/2],['side',0,0]]){
+    el(id).onclick=()=>{mode=id;yaw=a;pitch=b;reset()};
+}
+el('zoom').onclick=()=>{zoom=!zoom;reset()};
+for(const id of ['all','test']){
+    el(id).onclick=()=>{checks.forEach((v,j)=>v.checked=id==='all'?j<5:j===4);el('level').value=0;reset()};
+}
+c.onpointerdown=e=>{c.setPointerCapture(e.pointerId);down=[e.clientX,e.clientY,yaw,pitch]};
+c.onpointermove=e=>{
+    if(!down||mode==='radial')return;
+    if(mode!=='iso'){mode='iso';reset()}
+    yaw=down[2]+(e.clientX-down[0])*.009;
+    pitch=Math.max(-1.57,Math.min(Math.PI/2,down[3]+(e.clientY-down[1])*.009));draw();
+};
+c.onpointercancel=()=>down=null;
+c.onpointerup=e=>{
+    if(!down)return;
+    const dist=Math.hypot(e.clientX-down[0],e.clientY-down[1]);down=null;
+    if(dist>5)return;
+    const box=c.getBoundingClientRect(),x=(e.clientX-box.left)*c.width/box.width,y=(e.clientY-box.top)*c.height/box.height;
+    const hit=hits.findLast(p=>Math.hypot(x-p[0],y-p[1])<Math.max(9,mm*scale*.55));
+    if(hit){
+        const [a,b,z,j]=hit[3];
+        el('pick').textContent=names[j]+' · XYZ in mm '+[a,b,z].map(num).join(' / ')+' · r = '+num(Math.round(Math.hypot(a,b)))+' mm';
+    }
+};
+if(profiles.length>1)profiles.forEach((p,i)=>{
+    const b=document.createElement('button');
+    b.textContent=num(p.limit)+' N·m · '+num(p.radius_m*1000)+' mm';
+    b.onclick=()=>load(i);el('profiles').append(b);
+});
+load(0);
+</script>
+</html>

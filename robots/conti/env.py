@@ -104,6 +104,11 @@ class RobotWorldEnv(gym.Env):
 
         self.goal_distance = config.get("goal_distance", 0.1)
         self.targets = None
+        self.voxels = config.get("training_voxels")
+        self.voxel_edge = config.get("voxel_edge_m")
+        self.voxel_radius = config.get("voxel_radius_m")
+        self.start_bank = config.get("voxel_starts")
+        self._voxel_order = []
         self.validation_stride = config.get("validation_stride")
         self._goal_index = 0
         if "training_targets_m" in config:
@@ -128,9 +133,13 @@ class RobotWorldEnv(gym.Env):
         self.module_slides = None
         if config.get("arm_profile"):
             indices = self.model.jnt_qposadr[self.model.jnt_type == mujoco.mjtJoint.mjJNT_SLIDE]
-            self.module_slides = indices.reshape(5, -1)
-            if not self.module_slides.size:
-                raise ValueError("The arm trial requires five modules with compression slides.")
+            counts = config.get("arm_parameters", {}).get("elements_per_segment")
+            if counts is None:  # Older five-module checkpoints.
+                counts = [len(indices) // 5] * 5
+            if not counts or min(counts) < 1 or sum(counts) != len(indices):
+                raise ValueError("Compression slides do not match the arm discretization.")
+            self.module_slides = indices
+            self.slide_offsets = np.cumsum([0, *counts[:-1]])
         self.options = None
         self.target_pos = np.array([])
         self.steps_passed = 0
@@ -159,7 +168,7 @@ class RobotWorldEnv(gym.Env):
         return deepcopy(self.info)
 
     def reset(self, seed: int | None = None, options: dict | None = None):
-        """Reset physics, settle the robot, then choose and display its target.
+        """Settle the robot and display its target. Voxel profiles draw the goal before settling.
 
         Explicit Gymnasium options apply to this reset; set_reset_options()
         supplies persistent replay defaults.
@@ -173,6 +182,14 @@ class RobotWorldEnv(gym.Env):
         self.rewards = {}
         self.steps_passed = 0
         self.steps_passed_in_goal_range_total = 0
+        if self.voxels and self._episode_options is None:
+            from robots.conti.voxels import point
+
+            # Pick the target first. Retry the start, never downweight a central voxel.
+            if seed is not None or not self._voxel_order:
+                self._voxel_order = self.np_random.permutation(len(self.voxels)).tolist()
+            cell = self.voxels[self._voxel_order.pop()]
+            self.target_pos = point(cell, self.voxel_edge, self.voxel_radius, self.np_random)
         self._reset_robot()
         # Include the torque actually applied during settling in the first action delta.
         self.last_action = (np.zeros(self.model.nu, dtype=np.float32) if self.legacy_checkpoint
@@ -210,8 +227,17 @@ class RobotWorldEnv(gym.Env):
             if not fixed:
                 controls = (self.np_random.uniform(0, 1, size=self.model.nu)
                             * self.model.actuator_ctrlrange[:, 1] * self.reset_torque_fraction)
+                if self.voxels and self.start_bank and attempt == attempts:
+                    far = [s for s in self.start_bank if np.linalg.norm(
+                        self.target_pos - s["start_tcp_m"]) > self.goal_distance + .005]
+                    if far:
+                        controls = far[self.np_random.integers(len(far))]["start_torque"]
             self.data.ctrl[:] = controls
             if self._settle_robot() and ((self.legacy_checkpoint and fixed) or not self.check_floor_collision()):
+                if self.voxels and not fixed and np.linalg.norm(
+                        self.target_pos - self.data.site("tcp").xpos) <= self.goal_distance + .005:
+                    self._reset_failure = "start too close to the selected voxel target"
+                    continue
                 if self.validation_stride and not fixed:
                     goal = self.targets[self._goal_index % len(self.targets)]
                     if np.linalg.norm(goal - self.data.site("tcp").xpos) <= self.goal_distance + .005:
@@ -268,6 +294,8 @@ class RobotWorldEnv(gym.Env):
                 raise ValueError("target_pos must contain three finite coordinates in metres.")
             return
 
+        if self.voxels:
+            return
         tcp_pos = self.data.site("tcp").xpos
         if self.validation_stride:
             self.target_pos = self.targets[self._goal_index % len(self.targets)].copy()
@@ -337,7 +365,8 @@ class RobotWorldEnv(gym.Env):
         reward = self.calculate_reward(self.info)
         if self.module_slides is not None:
             # Simulation diagnostics only. Never feed unmeasured compression to the actor.
-            self.info["module_compression_m"] = -self.data.qpos[self.module_slides].sum(axis=1)
+            self.info["module_compression_m"] = -np.add.reduceat(
+                self.data.qpos[self.module_slides], self.slide_offsets)
             self.info["peak_compression_mm"] = max(self.info.get("peak_compression_mm", 0.),
                                                    1000 * self.info["module_compression_m"].max())
             self.info["peak_bend_deg"] = max(self.info.get("peak_bend_deg", 0.),

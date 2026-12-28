@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Conti · V3.1 XZ-Messung</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b1725;color:#eff8ff;font:15px/1.45 system-ui,sans-serif}
+main{max-width:1280px;margin:auto;padding:clamp(14px,3vw,34px)}h1{font-size:clamp(24px,3.8vw,40px);margin:7px 0}
+p,small{color:#b4c6d9;margin:6px 0 16px}.tag{color:#48e2c2;letter-spacing:2px;font:bold 13px monospace}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 315px;gap:16px}.panel{border-radius:16px;background:#12253a;padding:15px}
+canvas{display:block;width:100%;border-radius:12px;background:#102238;touch-action:none;cursor:crosshair}
+button,select{border:1px solid #41627a;padding:8px 11px;border-radius:8px;color:inherit;background:#18344c;cursor:pointer;font:inherit;font-size:14px}
+button:hover,button[aria-pressed=true],select:focus{border-color:#47e3c2;color:#65f0d7;background:#143f48}
+label{display:flex;align-items:center;gap:8px;margin:8px 0;font-size:14px}input{width:18px;height:18px}input[type=range]{width:100%;accent-color:#47e3c2}
+.tools{display:flex;gap:7px;flex-wrap:wrap;margin:8px 0}.stats{font-size:20px;font-weight:bold}.muted{color:#8fa7bc;font-size:12px}
+hr{border:none;border-top:1px solid #385169;margin:16px 0}.metric{display:flex;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid #263d53;font-variant-numeric:tabular-nums}
+#help{min-height:36px;margin:9px 2px 0}#pick{min-height:40px}.legend{display:flex;gap:12px;flex-wrap:wrap;color:#b4c6d9;font-size:13px}
+.swatch{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px}.measured{background:#49deca}.mirror{background:#75a9ff}.v3{background:#d9e8ff}.envelope{background:#ffb74c}.pad{background:#ef7db7}.gap{background:#ffe27a}
+@media(max-width:850px){.grid{grid-template-columns:1fr}.panel{padding:12px}}
+</style>
+<main>
+<div class="tag">CONTI &nbsp; / &nbsp; SWEEP V3.1 · XZ</div>
+<h1>Gemessene XZ-Bahnen und Rotationsschätzung</h1>
+<p>Grün zeigt V3.1-Messungen, hellblau zeigt Zellen, die erst durch negative-x-Faltung hinzukommen. Orange und pink sind polare Hüllenschätzungen und keine Messung.</p>
+<div class="grid"><section class="panel">
+<div class="tools"><select id="view"><option value="signed">Seitenansicht · x signiert</option><option value="folded">Seitenansicht · |x| gefaltet</option><option value="v3xz">V3 direkt · XZ</option><option value="top">Draufsicht · Ringzellen</option></select>
+<select id="category"><option value="all">Alle V3.1-Spuren</option><option value="slow">Langsame Dreiecke</option><option value="fast">Schnelle Dreiecke</option><option value="random">Zufällige Rampen</option></select>
+<select id="envelopeSource"><option value="v31_folded">Hülle · V3.1 gefaltet</option><option value="v3_direct">Hülle · V3 direkt</option></select>
+<button id="zoom">Ausschnitt</button></div>
+<canvas id="map" width="1200" height="900" aria-label="Seiten- oder Draufsicht der gemessenen Voxel"></canvas>
+<div class="legend"><span><i class="swatch measured"></i>direkte V3.1-Messung</span><span><i class="swatch mirror"></i>zusätzlich durch Spiegelung</span><span><i class="swatch v3"></i>V3 direkt</span><span><i class="swatch envelope"></i>Hülle zwischen Innen- und Außenkontur</span><span><i class="swatch pad"></i>Abstand zur Hülle</span><span><i class="swatch gap"></i>einzellige Lücke · Diagnose</span></div>
+<div id="help"></div><small id="pick" aria-live="polite"></small>
+</section><aside class="panel">
+<div id="summary" class="stats"></div><small id="summaryLabel">sichtbare Zellen</small>
+<hr><strong>Kartenebenen</strong>
+<label><input id="measured" type="checkbox" checked><span>V3.1 direkt gemessen</span></label>
+<label><input id="mirrored" type="checkbox"><span>Zusatz durch negative-x-Faltung</span></label>
+<label><input id="v3direct" type="checkbox"><span>V3 direkt</span></label>
+<label><input id="envelope" type="checkbox" checked><span>Polare Hülle schätzen</span></label>
+<label><input id="envelopeExtra" type="checkbox" checked><span>Zusatz-Zellen der Hülle getrennt</span></label>
+<label><input id="contours" type="checkbox" checked><span>Innere/äußere Kontur</span></label>
+<label><input id="gaps" type="checkbox"><span>Einzellige Lücken anzeigen</span></label>
+<hr><strong>Dicke außerhalb der Hülle</strong>
+<input type="range" min="0" max="30" step="5" value="0" id="pad" aria-label="Hüllendicke in mm"><div id="padValue">0 mm</div>
+<hr><strong>Höhe für Draufsicht</strong><input type="range" min="0" max="49" value="20" id="height" aria-label="Höhe in 10-mm-Schichten"><div id="heightValue">205 mm</div>
+<hr><strong>Mess- und Vergleichswerte</strong><div id="metrics"></div>
+<small class="muted">Alle Ansichten verwenden feste Millimeterachsen. Die Hülle nutzt nur tatsächlich belegte 1°-Polar-Bins; leere Winkel bleiben leer.</small>
+</aside></div>
+<small>Die Simulation variiert M2=M4 als passive Vorspannung und fährt M1/M3 im XZ-Paar. Alle TCP-Samples und Motorbefehle liegen in den getrennten NPZ-Spuren. Die Spuren enthalten keine Halteplateaus; daraus folgen keine Halte- oder Stabilitätsindizien. Die Rotationsabbildung nutzt den Mittelpunkt jedes 10-mm-Voxels. Hüllen- und Lückenfüllung bleiben Schätzungen und ändern keine RL-Ziele.</small>
+</main>
+<script>
+const data=SWEEP_V3_1_DATA,el=id=>document.getElementById(id),canvas=el('map'),ctx=canvas.getContext('2d');
+const mm=data.edge_m*1000,R=data.radius_m*1000,profiles=data.profiles;
+const viewLabels={signed:'signierte XZ-Seite',folded:'gefaltete XZ-Seite',v3xz:'V3 direkt in XZ',top:'10-mm-Ringe von oben'};
+let hit=[],zoom=false;const fmt=x=>Number(x||0).toLocaleString('de-DE',{maximumFractionDigits:2});
+function uniqueCells(input){return new Set((input||[]).map(c=>c.join(',')))}
+function categoryKey(prefix){return `${prefix}_${el('category').value}`}
+function foldBin(i){return i<0?-i-1:i}
+function sideCells(){if(el('view').value==='v3xz')return profiles.v3_xz_signed||[];return profiles[categoryKey(el('view').value==='signed'?'signed':'folded')]||[]}
+function mirrorCells(){return profiles[`mirror_added_${el('category').value}`]||[]}
+function envName(){return el('envelopeSource').value}
+function envCells(){const source=envName()==='v31_folded'?'v31_envelope_pad':'v3_envelope_pad',limit=+el('pad').value;return (profiles[source]||[]).filter(c=>c[3]<=limit+1e-8)}
+function sideEnvCells(){const source=envName()==='v31_folded'?'v31_xz_envelope_pad':'v3_xz_envelope_pad',limit=+el('pad').value;return (profiles[source]||[]).filter(c=>c[2]<=limit+1e-8)}
+function sideEnvExtra(){return profiles[envName()==='v31_folded'?'v31_xz_envelope_extra':'v3_xz_envelope_extra']||[]}
+function contour(){return data.envelope?.[envName()]?.contour||[]}
+function allTopCells(){const out=[];if(el('measured').checked){const key=`ring_${el('category').value}`;out.push(...(profiles[key]||[]).map(c=>({c,color:'#49deca',type:'V3.1 Ring'})))}
+ if(el('mirrored').checked){out.push(...(profiles[`ring_${el('category').value}`]||[]).filter(c=>new Set((profiles[`ring_positive_${el('category').value}`]||[]).map(a=>a.join(','))).has(c.join(','))===false).map(c=>({c,color:'#75a9ff',type:'durch Faltung'})))}
+ if(el('v3direct').checked)out.push(...(profiles.v3_direct||[]).map(c=>({c,color:'#d9e8ff',type:'V3 direkt'})));
+ if(el('envelope').checked){for(const c of envCells())out.push({c:c.slice(0,3),color:c[3]===0?'#ffb74c':'#ef7db7',type:c[3]===0?'polare Hülle':'Hüllenabstand'})}
+ if(el('envelopeExtra').checked){for(const c of (profiles[envName()==='v31_folded'?'v31_envelope_extra':'v3_envelope_extra']||[]))out.push({c:[...c,0],color:'#ef7db7',type:'zusätzliche Hüllenzelle'})}
+ return out}
+function fixedScale(view){const w=canvas.width,h=canvas.height,pad=54;if(view==='signed'||view==='v3xz')return {minX:-500,maxX:500,minY:-200,maxY:500,pad};if(view==='folded')return {minX:0,maxX:500,minY:-200,maxY:500,pad};return {minX:-500,maxX:500,minY:-500,maxY:500,pad}}
+function center2(cell){return [(cell[0]+.5)*mm,(cell[1]+.5)*mm]}
+function contourLines(view){if(!el('contours').checked)return;const rows=contour(),signed=view==='signed'||view==='v3xz';ctx.lineWidth=2;for(const field of ['inner','outer']){ctx.strokeStyle=field==='inner'?'#ffbf63':'#ff7b78';for(const sign of (signed?[-1,1]:[1])){ctx.beginPath();let drawing=false,last=-10;for(const row of rows){const angle=row.angle_deg;if(drawing&&Math.abs(angle-last-1)>1e-6){ctx.stroke();ctx.beginPath();drawing=false}const x=sign*row[field+'_x_mm'],z=row[field+'_z_mm'];const sx=mapX(x),sy=mapY(z);if(!drawing){ctx.moveTo(sx,sy);drawing=true}else ctx.lineTo(sx,sy);last=angle}if(drawing)ctx.stroke()}}}
+let mapX=x=>0,mapY=y=>0;
+function paint(){const view=el('view').value,w=canvas.width,h=canvas.height;ctx.clearRect(0,0,w,h);hit=[];const s=fixedScale(view);let minX=s.minX,maxX=s.maxX,minY=s.minY,maxY=s.maxY;if(zoom){const cx=(minX+maxX)/2,cy=(minY+maxY)/2;minX=cx-(maxX-minX)*.28;maxX=cx+(maxX-minX)*.28;minY=cy-(maxY-minY)*.28;maxY=cy+(maxY-minY)*.28}
+ const scale=Math.min((w-2*s.pad)/(maxX-minX),(h-2*s.pad)/(maxY-minY));mapX=x=>w/2+(x-(minX+maxX)/2)*scale;mapY=y=>h-s.pad-(y-minY)*scale;
+ ctx.font='19px system-ui';ctx.fillStyle='#b4c6d9';ctx.strokeStyle='#243f55';ctx.lineWidth=1;
+ ctx.textAlign='center';
+ for(let t=Math.ceil(minX/100)*100;t<=maxX;t+=100){
+  ctx.beginPath();ctx.moveTo(mapX(t),mapY(minY));ctx.lineTo(mapX(t),mapY(maxY));ctx.stroke();
+  ctx.fillText(String(t),mapX(t),mapY(minY)+24);
+ }
+ ctx.textAlign='right';
+ for(let t=Math.ceil(minY/100)*100;t<=maxY;t+=100){
+  ctx.beginPath();ctx.moveTo(mapX(minX),mapY(t));ctx.lineTo(mapX(maxX),mapY(t));ctx.stroke();
+  ctx.fillText(String(t),mapX(minX)-7,mapY(t)+6);
+ }
+ ctx.textAlign='left';
+ ctx.strokeStyle='#385169';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(mapX(minX),mapY(0));ctx.lineTo(mapX(maxX),mapY(0));ctx.moveTo(mapX(0),mapY(minY));ctx.lineTo(mapX(0),mapY(maxY));ctx.stroke();
+ ctx.fillStyle='#b4c6d9';ctx.font='15px system-ui';ctx.fillText(view==='top'?'X (mm)':'x oder |x| (mm)',w-175,h-3);ctx.fillText(view==='top'?'Y (mm)':'z (mm)',14,22);
+ let points=[];if(view==='top'){const zbin=+el('height').value;points=allTopCells().filter(q=>q.c[2]===zbin).map(q=>({x:(q.c[0]+.5)*mm,y:(q.c[1]+.5)*mm,color:q.color,type:q.type,key:q.c.join(',')}))}
+ else {if(el('envelope').checked)for(const c of sideEnvCells())points.push({x:((view==='folded'?foldBin(c[0]):c[0])+.5)*mm,y:(c[1]+.5)*mm,color:c[2]===0?'#ffb74c':'#ef7db7',type:c[2]===0?'polare XZ-Hülle':'Hüllenabstand',key:c.slice(0,2).join(',')});
+  if(el('envelopeExtra').checked)for(const c of sideEnvExtra())points.push({x:((view==='folded'?foldBin(c[0]):c[0])+.5)*mm,y:(c[1]+.5)*mm,color:'#ef7db7',type:'zusätzliche XZ-Hüllenzelle',key:c.join(',')});
+  const raw=sideCells();points.push(...raw.map(c=>({x:(view==='signed'||view==='v3xz'?c[0]+.5:Math.abs(c[0])+.5)*mm,y:(c[1]+.5)*mm,color:view==='v3xz'?'#d9e8ff':'#49deca',type:view==='v3xz'?'V3 direkt':'V3.1 direkt',key:c.join(',')})));
+  if(el('mirrored').checked&&view!=='v3xz')for(const c of mirrorCells())points.push({x:(Math.abs(c[0])+.5)*mm,y:(c[1]+.5)*mm,color:'#75a9ff',type:'Zusatz durch Faltung',key:c.join(',')});
+  if(el('v3direct').checked&&view!=='v3xz')for(const c of profiles.v3_xz_signed||[])points.push({x:((view==='folded'?foldBin(c[0]):c[0])+.5)*mm,y:(c[1]+.5)*mm,color:'#d9e8ff',type:'V3 direkt',key:c.join(',')});
+  if(el('gaps').checked&&view!=='v3xz')for(const c of profiles.gap_diagnostic||[])points.push({x:(view==='signed'&&c[0]<0?-(Math.abs(c[0])+.5)*mm:(c[0]+.5)*mm),y:(c[1]+.5)*mm,color:'#ffe27a',type:'einzellige Lücke · Diagnose',key:c.join(',')});}
+ points.sort((a,b)=>(a.type.includes('Hülle')||a.type.includes('Hüllen')?0:1)-(b.type.includes('Hülle')||b.type.includes('Hüllen')?0:1));
+ const size=Math.max(2,Math.min(7,scale*mm*.82));for(const q of points){ctx.fillStyle=q.color;ctx.globalAlpha=.78;ctx.fillRect(mapX(q.x)-size/2,mapY(q.y)-size/2,size,size);hit.push({x:mapX(q.x),y:mapY(q.y),q})}ctx.globalAlpha=1;
+ if(view!=='top')contourLines(view);
+ el('help').textContent=view==='top'?`Z-Höhe ${( +el('height').value+.5)*mm} mm · Ringmittenregel · Hüllenabstand höchstens ${el('pad').value} mm · ${fmt(points.length)} Zellen`:`Feste Achsen · ${viewLabels[view]} · Konturen nur in gemessenen Polar-Bins · ${fmt(points.length)} Zellen`;
+ el('summary').textContent=fmt(points.length);el('summaryLabel').textContent=viewLabels[view];renderMetrics()}
+function renderMetrics(){const box=el('metrics');box.replaceChildren();let rows=[];const key=el('category').value,m=data.measurements?.[key];
+ if(el('view').value==='top'){const env=data.envelope?.[envName()];rows.push(['Profile',envName()==='v31_folded'?'V3.1 gefaltet':'V3 direkt'],['gemessene 1°-Bins',env?.measured_angle_bins],['leere Bins (bleiben leer)',env?.empty_angle_bins],['Hüllenzellen bei 0 mm Abstand',env?.zero_pad_cells],['Zusatz über Direkt-/Ringdaten',env?.additional_over_direct??env?.additional_over_ring],['Zellen bei gewähltem Abstand',envCells().length],['V3-Abdeckung durch V3.1-Ring',`${fmt(data.v3_comparison?.v3_coverage_percent)} %`],['Ringzellen ohne V3-Direktbeleg',data.v3_comparison?.v31_unobserved_vs_v3],['durch Spiegelung hinzugefügt',data.v3_comparison?.mirrored_ring_additional]);}
+ else if(el('view').value==='v3xz'){rows.push(['Profil','V3 direkt gemessen, alle V3-Spuren'],['signierte XZ-Zellen',data.v3_comparison?.v3_xz_signed_cells],['gefaltete XZ-Zellen',data.v3_comparison?.v3_xz_folded_cells],['V3-Hüllenzusätze über Messung',data.v3_comparison?.v3_xz_envelope_additional],['V3.1-Hüllenzellen in XZ',data.v3_comparison?.v31_xz_envelope_cells],['V3.1-Hüllenzusätze über Messung',data.v3_comparison?.v31_xz_envelope_additional],['gewähltes Hüllprofil',envName()==='v31_folded'?'V3.1 gefaltet':'V3 direkt'],['Hüllenzellen bei gewähltem Abstand',sideEnvCells().length]);}
+ else {rows.push(['Profil',el('category').selectedOptions[0].textContent],['signierte Zellen',m?.signed_cells],['gefaltete Zellen',m?.folded_cells],['durch Spiegelung hinzugefügt',m?.mirror_additional_cells],['Zuwachs durch Spiegelung',`${fmt(m?.mirror_gain_percent)} %`],['Seitenabweichung |y| P95 / max',`${fmt(m?.lateral_y_p95_mm)} / ${fmt(m?.lateral_y_max_mm)} mm`],['Lücke r=20–75, z=420–500',`${m?.upper_gap_missing}/${m?.upper_gap_total} Zellen fehlen`],['belegte Zellen bei r ≥350 mm',m?.outer_r350_cells],['gedrehte Ringprofilzellen',m?.ring_profile_cells],['Ringzellen nur aus negativer Seite',m?.ring_additional_from_negative]);}
+ rows.push(['V3.1 Gesamtmesszeit',`${fmt(data.total_measurement_runtime_s)} s`],['V3.1 Auswertung',`${fmt(data.analysis_elapsed_s)} s`]);for(const [a,b] of rows){const row=document.createElement('div');row.className='metric';const x=document.createElement('span'),y=document.createElement('b');x.textContent=a;y.textContent=typeof b==='number'?fmt(b):b??'—';row.append(x,y);box.append(row)}}
+for(const id of ['view','category','envelopeSource'])el(id).onchange=paint;for(const id of ['measured','mirrored','v3direct','envelope','envelopeExtra','contours','gaps'])el(id).onchange=paint;
+el('pad').oninput=()=>{el('padValue').textContent=el('pad').value+' mm';paint()};el('height').oninput=()=>{el('heightValue').textContent=(+el('height').value+.5)*mm+' mm';paint()};
+el('zoom').onclick=()=>{zoom=!zoom;el('zoom').setAttribute('aria-pressed',zoom);paint()};
+canvas.onmousemove=e=>{const r=canvas.getBoundingClientRect(),x=(e.clientX-r.left)*canvas.width/r.width,y=(e.clientY-r.top)*canvas.height/r.height;let best=null,d=100;for(const p of hit){const q=Math.hypot(p.x-x,p.y-y);if(q<d){d=q;best=p.q}}if(best&&d<25)el('pick').textContent=`${best.type} · Voxel ${best.key} · ${fmt(best.x??(best.c?.[0]+.5)*mm)} mm, ${fmt(best.y??(best.c?.[1]+.5)*mm)} mm`};
+paint();
+</script>
+</html>

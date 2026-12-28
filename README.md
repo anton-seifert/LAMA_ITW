@@ -16,9 +16,23 @@ existing installation, run `python -m pip install -e .` once from this directory
 | `dia 12` · `dia 12 05` | Open the interactive timeline for diagnostic case 12 |
 | `score` | Run the final 500 cases without a viewer |
 | `tests` · `tests 05` | Watch the final 500 cases and save a report |
-| `train` · `train --smoke` | Start training with W&B and final evaluation, or run a short offline check |
+| `train` · `train --smoke` | Train the nominal continuum model, or run a short offline check |
+| `train --arm [PARAMETERS.json]` | Train the parametric arm from a measured voxel workspace |
+| `train --arm --prepare-only` | Resolve or build the arm workspace, then stop before training |
+| `train --arm --reuse [workspace.json]` | Reuse a measured map as an explicitly marked transfer |
+| `sweep full45 05` · `sweep arc 05` | Replay recorded [arm sweeps](robots/conti/README.md#arbeitsraum-und-sweeps) in MuJoCo |
 
 A trailing speed applies once. `05` means 0.5× and `025` means 0.25×.
+
+Bare `train` keeps the nominal model. `--arm` selects the four-tendon trial;
+its parameter JSON sets the arm geometry, goal radius, and per-motor operating
+limit. The arm flow validates the workspace before W&B starts. Use
+`--workspace PATH` for a strict map match, `--resweep` to force new measurements,
+or `--edge-mm`, `--goal-mm`, `--holdout`, and `--sweep-workers 4` to prepare a
+new grid. Matching raw sweeps can be re-gridded. For new arms, preparation records
+72 sweep traces and measures 20 settled starts.
+See the [arm workspace guide](robots/conti/README.md#arbeitsraum-und-sweeps)
+for transfer rules and the measured limits.
 
 ## Setup
 
@@ -57,6 +71,19 @@ python -m robots.conti.run --smoke
 [Watch test cases at a chosen speed](robots/conti/README.md#tests-im-viewer) ·
 [Training with W&B](robots/conti/README.md#training-mit-wb-und-abschlusstest) ·
 [Handover](docs/experiments/conti-uebergabe-2026-12-24.md)
+
+## Tracking experiments
+
+Use [GitHub Issues](https://github.com/anton-seifert/LAMA_ITW/issues) for
+work with a concrete next step. Search for duplicates, explain the problem
+in the title and add a priority from P0 (first) to P3 (later). The
+[backlog](docs/research/backlog.md) holds open questions only. Replace an
+idea with its issue link once it becomes actionable.
+
+For each issue, where applicable, add a short [experiment and decision](docs/README.md).
+Record the setup, command, observations and limits in `docs/experiments/`.
+Explain the chosen approach and when to revisit it in `docs/decisions/`.
+Link the issue and both notes to one another. Keep status on GitHub.
 
 ## Robot packages
 
