@@ -436,4 +436,3 @@ def resolve(config: dict[str, Any], *, exact: str | Path | None = None,
           f"hull={len(artifact['occupancy']['hull_cells'])} · "
           f"final={len(artifact['occupancy']['workspace_cells'])} · {path}", flush=True)
     return result
-
