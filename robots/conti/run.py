@@ -94,7 +94,10 @@ def cli():
             base = baseline() if args.smoke or args.pilot or args.prepare_only else get_config()
             try:
                 config = arm_config(base, Path(tmp) / "arm.xml", imu_boundary=args.imu_boundary,
-                                    parameters=None if args.arm is True else args.arm, goal_mm=args.goal_mm)
+                                    parameters=(Path(__file__).with_name("arm_reference.json")
+                                                if args.arm is True and not workspace_mode else
+                                                None if args.arm is True else args.arm),
+                                    goal_mm=args.goal_mm)
                 if not workspace_mode:
                     if args.sweep_workers is not None:
                         parser.error("--sweep-workers requires a workspace preparation or workspace-backed Validation run.")

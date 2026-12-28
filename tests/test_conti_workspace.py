@@ -145,7 +145,7 @@ class WorkspaceArtifactTests(unittest.TestCase):
         smoke.assert_not_called()
 
     def test_arm_without_workspace_flags_keeps_stable_measured_goal_path(self):
-        argv = ["train", "--arm", str(ROOT / "robots/conti/arm_reference.json")]
+        argv = ["train", "--arm"]
         with patch("sys.argv", argv), \
              patch.object(run, "get_config", return_value=get_config()), \
              patch("robots.conti.arm.add_targets") as add_targets, \
