@@ -128,9 +128,13 @@ class RobotWorldEnv(gym.Env):
         self.module_slides = None
         if config.get("arm_profile"):
             indices = self.model.jnt_qposadr[self.model.jnt_type == mujoco.mjtJoint.mjJNT_SLIDE]
-            self.module_slides = indices.reshape(5, -1)
-            if not self.module_slides.size:
-                raise ValueError("The arm trial requires five modules with compression slides.")
+            counts = config.get("arm_parameters", {}).get("elements_per_segment")
+            if counts is None:  # Older five-module checkpoints.
+                counts = [len(indices) // 5] * 5
+            if not counts or min(counts) < 1 or sum(counts) != len(indices):
+                raise ValueError("Compression slides do not match the arm discretization.")
+            self.module_slides = indices
+            self.slide_offsets = np.cumsum([0, *counts[:-1]])
         self.options = None
         self.target_pos = np.array([])
         self.steps_passed = 0
@@ -159,7 +163,7 @@ class RobotWorldEnv(gym.Env):
         return deepcopy(self.info)
 
     def reset(self, seed: int | None = None, options: dict | None = None):
-        """Reset physics, settle the robot, then choose and display its target.
+        """Settle the robot and display its target. Voxel profiles draw the goal before settling.
 
         Explicit Gymnasium options apply to this reset; set_reset_options()
         supplies persistent replay defaults.
@@ -337,7 +341,8 @@ class RobotWorldEnv(gym.Env):
         reward = self.calculate_reward(self.info)
         if self.module_slides is not None:
             # Simulation diagnostics only. Never feed unmeasured compression to the actor.
-            self.info["module_compression_m"] = -self.data.qpos[self.module_slides].sum(axis=1)
+            self.info["module_compression_m"] = -np.add.reduceat(
+                self.data.qpos[self.module_slides], self.slide_offsets)
             self.info["peak_compression_mm"] = max(self.info.get("peak_compression_mm", 0.),
                                                    1000 * self.info["module_compression_m"].max())
             self.info["peak_bend_deg"] = max(self.info.get("peak_bend_deg", 0.),

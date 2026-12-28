@@ -45,11 +45,12 @@ def _describe(xml, *, generated_only=False):
 
 
 def _choices(config):
-    from robots.conti.arm import PROFILE, trial_parameters
+    from robots.conti.arm import PROFILE, TORQUE_NM, trial_parameters
 
     params = trial_parameters()
     yield Choice(f"train --arm · {PROFILE} · {len(params.lengths_m)} Module · "
-                 f"{params.elements_per_segment[0]} Elemente je Modul · {params.timestep_s * 1e6:g} µs", "arm")
+                 f"{params.elements_per_segment[0]} Elemente je Modul · {params.timestep_s * 1e6:g} µs · "
+                 f"{TORQUE_NM:g} N·m", "arm")
     local = project_path(config["robot_model_path"])
     try:
         detail = _describe(local)
@@ -77,7 +78,7 @@ def _choices(config):
 
 def model_cli():
     parser = argparse.ArgumentParser(description="Conti-Modell für den MuJoCo-Viewer auswählen.")
-    parser.add_argument("choice", nargs="?", help="Nummer, arm, run, local oder Pfad zu einer XML")
+    parser.add_argument("choice", nargs="?", help="Nummer, arm, run, local, XML oder Arm-Parameter als JSON")
     parser.add_argument("-l", "--list", action="store_true", help="Nur die Modelle auflisten.")
     args = parser.parse_args()
     prefer_x11()
@@ -89,6 +90,9 @@ def model_cli():
         if args.choice and args.choice.lower().endswith(".xml") and not args.list:
             path = Path(args.choice).expanduser().resolve(strict=True)
             return _launch(Choice(f"XML · {path.name} · {_describe(path)}", "xml", path))
+        if args.choice and args.choice.lower().endswith(".json") and not args.list:
+            path = Path(args.choice).expanduser().resolve(strict=True)
+            return _launch(Choice(f"Arm · {path}", "arm", path))
 
         from robots.conti.settings import get_config
 
@@ -143,7 +147,7 @@ def _launch(choice, local_config=None):
             from robots.conti.arm import arm_config
             from robots.conti.config_baseline import get_config
 
-            config = arm_config(get_config(), Path(temp) / "arm.xml")
+            config = arm_config(get_config(), Path(temp) / "arm.xml", parameters=choice.path)
         else:
             from robots.conti.settings import get_config
 

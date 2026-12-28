@@ -6,6 +6,7 @@ Set WANDB_MODE to
 
 import argparse
 from copy import deepcopy
+import hashlib
 import importlib.metadata
 import json
 from pathlib import Path
@@ -24,7 +25,7 @@ from robots.conti.env import RobotWorldEnv
 from shared.utils import AutoSaveVecNormalize
 from shared.models import model_paths, output_path
 from robots.conti.runtime import ALGO_MAP, make_envs, record_checkpoint, snapshot_xml
-from robots.conti.tracking import ValidationCallback, log_test_summary, publish_robot
+from robots.conti.tracking import ValidationCallback, log_test_summary, publish_robot, wandb_config
 
 
 N_ENV_MAP = {"An": 26, "Ar": 30, "IT": 11}
@@ -98,6 +99,8 @@ def train(config=None, *, final_evaluation=None):
     checkpoint_dir.mkdir(parents=True, exist_ok=False)
     tracking_dir = output_path(config, "wandb").parent
     tracking_dir.mkdir(parents=True, exist_ok=True)
+    upload_dir = tracking_dir / "wandb_upload"
+    upload_dir.mkdir(parents=True, exist_ok=True)
     print(f"Training continuum {algo} with {n_train_envs} workers ({total_timesteps} transitions).")
     print(f"Run {config['timestamp']} → {checkpoint_dir.parent}", flush=True)
 
@@ -128,17 +131,25 @@ def train(config=None, *, final_evaluation=None):
                         "versions": {name: importlib.metadata.version(name) for name in
                                      ("mujoco", "numpy", "torch", "stable_baselines3", "gymnasium")}}
             (checkpoint_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+            uploaded_config = wandb_config(config)
+            uploaded_config_json = upload_dir / "config.json"
+            uploaded_config_json.write_text(json.dumps(uploaded_config, indent=2, default=repr) + "\n")
+            uploaded_config_pickle = upload_dir / "config.pkl"
+            with uploaded_config_pickle.open("wb") as stream:
+                cloudpickle.dump(uploaded_config, stream)
             run = wandb.init(
-                project="Bachelor_Robot_RL", config=config, sync_tensorboard=True,
+                project="Bachelor_Robot_RL", config=uploaded_config, sync_tensorboard=True,
                 reinit="finish_previous", dir=str(tracking_dir),
             )
-            publish_robot(run, checkpoint_dir, config)
+            publish_robot(run, checkpoint_dir, config, config_file=uploaded_config_json)
             check_env(control_env)
         finally:
             control_env.close()
 
         eval_env = _make_envs(config, config.get("n_check_envs", 5), training=False)
         train_env = _make_envs(config, n_train_envs, training=True)
+        # Workspace prepares measured targets here; success-first checkpoint ranking
+        # is added by the stacked Validation branch.
         callbacks = [_evaluation_callback(eval_env, config, checkpoint_dir, run)]
         if not run.disabled:
             callbacks.append(WandbCallback(model_save_path=None, model_save_freq=0))
@@ -161,10 +172,16 @@ def train(config=None, *, final_evaluation=None):
             record_checkpoint(checkpoint_dir)
 
         if not run.disabled:
-            for filename in ("best_model.zip", "vec_normalize.pkl", "config.pkl", "config.json",
-                             "robot.xml", "manifest.json", "checksums.json"):
+            for filename in ("best_model.zip", "vec_normalize.pkl", "robot.xml", "manifest.json"):
                 run.save(str(checkpoint_dir / filename), base_path=str(checkpoint_dir))
+            checksums = json.loads((checkpoint_dir / "checksums.json").read_text())
+            checksums["config.pkl"] = hashlib.sha256(uploaded_config_pickle.read_bytes()).hexdigest()
+            uploaded_checksums = upload_dir / "checksums.json"
+            uploaded_checksums.write_text(json.dumps(checksums, indent=2) + "\n")
+            for path in (uploaded_config_pickle, uploaded_config_json, uploaded_checksums):
+                run.save(str(path), base_path=str(upload_dir))
         if final_evaluation is not None:
+            print("[Abschlusstest] Ausgewählter Checkpoint · Start", flush=True)
             summary = final_evaluation(checkpoint_dir / "best_model.zip")
             log_test_summary(run, summary)
         exit_code = 0

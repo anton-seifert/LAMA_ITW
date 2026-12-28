@@ -50,7 +50,10 @@ def evaluate_case(model, env, case, config, playback=None):
     if "start_tcp_m" in case:
         distance = float(np.linalg.norm(np.asarray(case["start_tcp_m"]) - case["target_pos"]))
         row["initial_distance_m"] = distance
-        if "training_targets_m" in config:
+        if "voxel" in case:
+            row["sampling_group"] = "held_out_voxel"
+            row["voxel"] = case["voxel"]
+        elif "training_targets_m" in config:
             row["sampling_group"] = ("training_goal" if list(case["target_pos"]) in config["training_targets_m"]
                                      else "separate_goal")
         elif not target_in_training_sector(case["target_pos"]):
@@ -69,12 +72,15 @@ def evaluate_case(model, env, case, config, playback=None):
     peak_compression = None
     target_radius = np.linalg.norm(case["target_pos"])
     try:
-        for reward, info in episode(model, env, case, include_reset=playback is not None):
+        for reward, info in episode(model, env, case, include_reset=True):
             step = info["steps_passed"]
             if playback is not None:
                 playback.show(step)
-                if step == 0:
-                    continue  # Show the settled start without scoring it as an action.
+            if step == 0:
+                # Attribute any pre-existing excess bend to settling, before the first action.
+                if config.get("arm_profile"):
+                    row["reset_max_bend_deg"] = float(max(info["module_angles_deg"]))
+                continue
             distance = float(info["distance"])
             total += reward
             distance_sum += distance
@@ -117,6 +123,10 @@ def evaluate_case(model, env, case, config, playback=None):
         "timeout": bool(info["TimeLimit.truncated"]) and step >= config["max_steps"],
         "stalled": bool(info["truncated_distance"]),
     })
+    if "reset_max_bend_deg" in row:
+        threshold = config.get("bending_limit_deg", 45.)
+        row["over_limit_at_reset"] = row["reset_max_bend_deg"] > threshold
+        row["crossed_limit_from_within"] = not row["over_limit_at_reset"] and float(max(peak_angles)) > threshold
     for module, angle in enumerate(peak_angles, start=1):
         row[f"peak_module_{module}_deg"] = float(angle)
         if peak_compression is not None:
@@ -128,6 +138,16 @@ def passed(row):
     if row["negative_test"]:
         return not (row["success"] or row["floor_collision"] or row["reset_failure"])
     return row["success"]
+
+
+def bending_counts(rows):
+    """Keep above-limit resets separate from episodes first crossing the limit during control."""
+    measured = [r for r in rows if "over_limit_at_reset" in r]
+    if not measured:
+        return {}
+    return {"measured_episodes": len(measured),
+            "over_limit_at_reset": sum(r["over_limit_at_reset"] for r in measured),
+            "crossed_limit_from_within": sum(r["crossed_limit_from_within"] for r in measured)}
 
 
 def summarize(rows, suite, cases_path, model_path):
@@ -154,6 +174,8 @@ def summarize(rows, suite, cases_path, model_path):
             "cases": len(subset), "success_rate": sum(r["success"] for r in subset) / len(subset),
         }
     completed = [row for row in positives if not row["reset_failure"]]
+    if counts := bending_counts(completed):
+        summary["bending"] = counts
     for metric in ("return", "steps", "final_distance_m", "mean_distance_m", "rms_distance_m",
                    "longest_hold_steps", "mean_squared_motor_torque_nm2", "sum_squared_action_changes",
                    "peak_abs_delta_torque_nm", "settling_time_s"):

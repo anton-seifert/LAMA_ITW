@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Conti · Sweep V3 Vergleich</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b1725;color:#eff8ff;font:15px/1.45 system-ui,sans-serif}
+main{max-width:1260px;margin:auto;padding:clamp(14px,3vw,34px)}h1{font-size:clamp(24px,3.8vw,40px);margin:7px 0}
+p,small{color:#b4c6d9;margin:6px 0 16px}.tag{color:#48e2c2;letter-spacing:2px;font:bold 13px monospace}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px}.panel{border-radius:16px;background:#12253a;padding:15px}
+canvas{display:block;width:100%;border-radius:12px;background:#102238;touch-action:none;cursor:crosshair}
+button,select{border:1px solid #41627a;padding:8px 11px;border-radius:8px;color:inherit;background:#18344c;cursor:pointer;font:inherit;font-size:14px}
+button:hover,button[aria-pressed=true],select:focus{border-color:#47e3c2;color:#65f0d7;background:#143f48}
+label{display:flex;align-items:center;gap:8px;margin:9px 0;font-size:14px}input{width:18px;height:18px}input[type=range]{width:100%;accent-color:#47e3c2}
+.tools{display:flex;gap:7px;flex-wrap:wrap;margin:8px 0}.stats{font-size:20px;font-weight:bold}.muted{color:#8fa7bc;font-size:12px}
+hr{border:none;border-top:1px solid #385169;margin:16px 0}.metric{display:flex;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid #263d53;font-variant-numeric:tabular-nums}
+#help{min-height:36px;margin:9px 2px 0}#pick{min-height:44px}.legend{display:flex;gap:14px;flex-wrap:wrap;color:#b4c6d9;font-size:13px}
+.swatch{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px}.green{background:#49deca}.blue{background:#75a9ff}.orange{background:#ffb74c}.gold{background:#ffe27a}.gray{background:#687b8f}
+@media(max-width:850px){.grid{grid-template-columns:1fr}.panel{padding:12px}}
+</style>
+<main>
+<div class="tag">CONTI &nbsp; / &nbsp; SWEEP V3</div>
+<h1>Dichter Referenzsweep und schnelle Näherungen</h1>
+<p>Gemessene TCP-Zellen bleiben von symmetrie- und hüllenbasierten Schätzungen getrennt. Orange Zellen sind durch V3 noch nicht unabhängig beobachtet.</p>
+<div class="grid">
+<section class="panel">
+<div class="tools"><select id="profile" aria-label="Kartenprofil"></select>
+<button id="radial">Höhe und Achsabstand</button><button id="iso">3D</button><button id="top">Von oben</button>
+</div>
+<canvas id="map" width="1200" height="900" aria-label="Vergleich der TCP-Arbeitsräume"></canvas>
+<div class="legend"><span><i class="swatch green"></i>direkt in V3</span><span><i class="swatch blue"></i>bereits in V2 gemessen</span><span><i class="swatch orange"></i>ungeprüft ergänzt</span><span><i class="swatch gold"></i>≥ 100 ms im selben Voxel</span></div>
+<div id="help"></div><small id="pick" aria-live="polite"></small>
+</section>
+<aside class="panel">
+<div id="summary" class="stats"></div><small id="summaryLabel">sichtbare Zellen</small>
+<hr><strong>Ansicht</strong>
+<label><input id="confirmed" type="checkbox" checked><span>In V2 oder V3 gemessen</span></label>
+<label><input id="estimated" type="checkbox" checked><span>Ungeprüfte Ergänzungen</span></label>
+<label><input id="held" type="checkbox"><span>Nur Halteindizien (100 ms)</span></label>
+<div id="layers" hidden><hr><strong>Höhe über der Base</strong><input type="range" min="0" value="0" id="level" aria-label="Höhenschicht"><div id="height"></div></div>
+<hr><strong>Gesamtes Profil · ohne Filter</strong><div id="metrics"></div>
+<small class="muted">Raster 10 mm · TCP-Azimut aus den gemessenen Koordinaten · Oberhalb der Base und innerhalb der 500-mm-Armlänge</small>
+</aside></div>
+<small>Die Referenz enthält die 19 gemessenen Ebenen von 0° bis 45°, sechs unabhängige Kontrollrichtungen außerhalb des Sektors sowie Mix4-Lastwechsel. Schätzungen durch Rotation, Interpolation oder Hüllenfüllung sind keine Messungen und belegen keine erreichbare oder haltbare Position.</small>
+</main>
+<script>
+const data=SWEEP_V3_DATA,el=id=>document.getElementById(id),canvas=el('map'),ctx=canvas.getContext('2d');
+const mm=data.edge_m*1000,radius=data.radius_m*1000;
+const labels={v3_direct:'V3 · direkt gemessen',one_cut_rotation:'Näherung · eine 0°-Ebene rotiert',four_cut_interp_symmetry:'Näherung · vier Ebenen interpoliert + gespiegelt',one_cut_hull:'Hülle · eine 0°-Ebene',four_cut_hull:'Hülle · vier Ebenen'};
+const profiles=data.profiles, names=['v3_direct','one_cut_rotation','four_cut_interp_symmetry','one_cut_hull','four_cut_hull'];
+if(profiles.v2_baseline?.length)names.push('v2_baseline');
+for(const name of names){if(profiles[name]){const o=document.createElement('option');o.value=name;o.textContent=labels[name]||(name==='v2_baseline'?'V2 · bisherige Messung':name);el('profile').append(o)}}
+const direct=new Set((profiles.v3_direct||[]).map(k=>k.join(','))),v2=new Set((profiles.v2_baseline||[]).map(k=>k.join(','))),held=new Set((profiles.v3_held||[]).map(k=>k.join(',')));
+let mode='radial',yaw=-.56,pitch=.82,drag=null,cellList=[],levelList=[];
+const fmt=n=>Number(n||0).toLocaleString('de-DE',{maximumFractionDigits:2});
+function selected(){return profiles[el('profile').value]||[]}
+function setup(){const cells=selected(),onlyHeld=el('held').checked,name=el('profile').value;cellList=cells.map(k=>{const key=k.join(','),v3Measured=direct.has(key),v2Measured=v2.has(key);return {key,x:(k[0]+.5)*mm,y:(k[1]+.5)*mm,z:(k[2]+.5)*mm,v3Measured,v2Measured,confirmed:name==='v2_baseline'||v3Measured||v2Measured,held:held.has(key)}}).filter(c=>!onlyHeld||c.held);
+ levelList=Array.from({length:Math.ceil(radius/mm)},(_,i)=>(i+.5)*mm);el("level").max=levelList.length-1;
+ el('summary').textContent=fmt(cellList.length);el('summaryLabel').textContent=(onlyHeld?'Halteindizien · ':'sichtbare Zellen · ')+(labels[name]||'V2');
+ el('height').textContent=levelList.length?fmt(levelList[+el('level').value])+' mm':'keine Zellen';
+ const showC=el('confirmed').checked,showE=el('estimated').checked;
+ cellList=cellList.filter(c=>c.confirmed?showC:showE);draw();renderMetrics();}
+function project(c){const x=c.x,y=c.y,z=c.z;if(mode==='top')return [x,y];if(mode==='radial')return [Math.hypot(x,y),z];
+ const cy=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch),xx=x*cy-y*sy,yy=x*sy+y*cy;
+ return [xx,yy*sp+z*cp]}
+function draw(){
+ const w=canvas.width,h=canvas.height,radial=mode==='radial',top=mode==='top';
+ const current=levelList[+el('level').value];
+ el('layers').hidden=!top;
+ for(const id of ['radial','iso','top'])el(id).setAttribute('aria-pressed',mode===id);
+ const points=cellList.filter(c=>!top||Math.abs(c.z-current)<mm*.5).map(c=>({...c,p:project(c)}));
+ el('summary').textContent=fmt(points.length);
+ el('pick').textContent='';
+ ctx.clearRect(0,0,w,h);window._hit=[];
+ // Uniform orthographic scale, independent of data, filters and orientation.
+ const low=radial?0:-radius,scale=(h-142)/(radius-low);
+ const sx=x=>w/2+(x-(radius+low)/2)*scale,sy=y=>h/2+((radius+low)/2-y)*scale;
+ function line(x,y,u,v,color='#2b485f'){
+  ctx.strokeStyle=color;ctx.beginPath();ctx.moveTo(sx(x),sy(y));ctx.lineTo(sx(u),sy(v));ctx.stroke();
+ }
+ ctx.fillStyle='#cee1ef';ctx.font='22px system-ui';ctx.textAlign='center';
+ if(mode==='iso'){
+  const base=(x,y)=>project({x,y,z:0});
+  for(let t=-radius;t<=radius;t+=100){
+   const end=Math.sqrt(radius*radius-t*t);
+   line(...base(t,-end),...base(t,end));line(...base(-end,t),...base(end,t));
+  }
+  for(const [x,y,z,label] of [[radius,0,0,'X'],[0,radius,0,'Y'],[0,0,radius,'Z']]){
+   const [u,v]=project({x,y,z});line(0,0,u,v,'#90aec4');
+   ctx.fillText('+'+label,sx(u),sy(v)-10);
+  }
+  line(low,low,low+100,low,'#cee1ef');
+  for(const t of [low,low+100])line(t,low-7,t,low+7,'#cee1ef');
+  ctx.fillText('100 mm',sx(low+50),sy(low)+34);
+  ctx.fillText('3D · Base bei 0 · Armlänge '+fmt(radius)+' mm',w/2,36);
+ }else{
+  for(let t=low;t<=radius;t+=100){
+   const color=t===0?'#90aec4':'#2b485f';
+   line(t,low,t,radius,color);line(low,t,radius,t,color);
+   ctx.fillText(fmt(t),sx(t),sy(low)+29);
+   ctx.fillText(fmt(t),sx(low)-42,sy(t)+7);
+  }
+  ctx.fillText(radial?'Höhe z (mm)':'Y (mm)',sx(low),38);
+  ctx.fillText(radial?'Achsabstand r (mm)':'X (mm)',w/2,h-9);
+ }
+ const stride=mode==='iso'?Math.max(1,Math.floor(points.length/45000)):Math.max(1,Math.floor(points.length/65000));
+ for(let i=0;i<points.length;i+=stride){const c=points[i],x=sx(c.p[0]),y=sy(c.p[1]);ctx.fillStyle=c.v3Measured?(c.held?'#ffe27a':'#49deca'):c.v2Measured?'#75a9ff':'#ffb74c';ctx.globalAlpha=c.confirmed?.82:.7;
+  const size=mode==='iso'?Math.max(2,Math.min(5,scale*mm*.72)):Math.max(2,Math.min(7,scale*mm*.82));ctx.fillRect(x-size/2,y-size/2,size,size);window._hit.push({c,x,y})}ctx.globalAlpha=1;
+ el('help').textContent=(radial?'Alle Höhen und Richtungen · r = √(x² + y²)':top?'Draufsicht · Schicht '+fmt(current)+' mm':'3D · Maus ziehen zum Drehen')+' · '+fmt(points.length)+' sichtbare Zellen';
+}
+function renderMetrics(){const metrics=el('metrics');metrics.replaceChildren();const name=el('profile').value,summary=data.methods?.[name];const entries=[];
+ if(name==='v3_direct'){entries.push(['Direkte V3-Zellen',data.direct?.cells],['V2-Zellen',data.baseline_v2_cells],['V2-Zellen hier nicht erneut',data.direct?.v2_cells_not_reobserved],['V2+V3 gemessene Gesamtmenge',data.direct?.combined_v2_v3_cells],['neue Zellen gegenüber V2',data.direct?.new_vs_v2],['Zuwachs pro Messminute',data.direct?.growth_cells_per_measured_minute],['Zellen mit ≥100 ms',data.direct?.held_cells],['belegte TCP-Azimut-Bins',`${data.direct?.azimuth_bins_2p5deg}/144`],['19 Fixebenen Messlaufzeit',`${fmt((data.runtime_s?.dense_reference||0)/60)} min`],['Gesamter Messlauf',`${fmt((data.total_measurement_runtime_s||0)/60)} min`]);
+  const checks=Object.entries(data.independent_symmetry||{});if(checks.length){const worst=[...checks].sort((a,b)=>b[1].p95_tcp_error_mm-a[1].p95_tcp_error_mm)[0];entries.push([`größter Symmetrie-P95 (${worst[0]}°)`,`${fmt(worst[1].p95_tcp_error_mm)} mm`],['Kontrollrichtungen außerhalb',checks.length]);}
+  for(const [name,v] of Object.entries(data.dynamic_variants||{}).filter(([key])=>key.startsWith('mix4_m4_')))entries.push([`${name} · neue Zellen gg. Mix4`,v.incremental_vs_mix4],['  davon ≥100 ms im selben Voxel',v.held_cells]);
+  const dynamicChecks=Object.entries(data.dynamic_symmetry||{});if(dynamicChecks.length){const worst=[...dynamicChecks].sort((a,b)=>b[1].p95_tcp_error_mm-a[1].p95_tcp_error_mm)[0];entries.push([`Mix4-Drehung P95 (${worst[0]}°)`,`${fmt(worst[1].p95_tcp_error_mm)} mm`]);}}
+ else if(summary){entries.push(['geschätzte Zellen',summary.estimated_cells],['in V3 bestätigt',summary.v3_confirmed_cells],['nur aus V2 gemessen',summary.v2_only_measured_cells],['ungeprüft in V2 + V3',summary.unverified_additions],['V3-Referenz verfehlt',summary.missed_direct_cells],[`Abdeckung V3 (n = ${fmt(data.direct.cells)})`,`${fmt(summary.coverage_of_direct*100)} %`],[`Abdeckung V2 ∪ V3 (n = ${fmt(data.direct.combined_v2_v3_cells)})`,`${fmt(summary.coverage_of_combined_known*100)} %`],['gemessene Haltezellen darin',summary.measured_held_cells_in_profile??'nicht anwendbar'],['Randzellen an Außenhülle',summary.boundary?.outer_shell]);
+  const runtime=name.startsWith('one_cut')?data.runtime_s?.one_cut_rotation:data.runtime_s?.four_cut_interp_symmetry;entries.push(['Messlaufzeit der Ebenen',`${fmt((runtime||0)/60)} min`]);}
+ else{entries.push(['Bisherige V2-Zellen',profiles.v2_baseline?.length||0],['V3 bestätigt davon',fmt((profiles.v2_baseline||[]).filter(c=>direct.has(c.join(','))).length)]);}
+ for(const [label,value] of entries){const row=document.createElement('div');row.className='metric';const a=document.createElement('span'),b=document.createElement('b');a.textContent=label;b.textContent=typeof value==='number'?fmt(value):value??'—';row.append(a,b);metrics.append(row)} }
+el('profile').onchange=setup;el('level').oninput=()=>{el('height').textContent=fmt(levelList[+el('level').value]||0)+' mm';draw()};for(const id of ['confirmed','estimated','held'])el(id).onchange=setup;
+for(const [id,value] of [['radial','radial'],['iso','iso'],['top','top']])el(id).onclick=()=>{mode=value;setup()};canvas.onpointerdown=e=>{drag=[e.clientX,e.clientY];canvas.setPointerCapture(e.pointerId)};canvas.onpointermove=e=>{if(drag&&mode==='iso'){yaw+=(e.clientX-drag[0])*.008;pitch+=(e.clientY-drag[1])*.008;drag=[e.clientX,e.clientY];draw()}};canvas.onpointerup=()=>drag=null;
+canvas.onmousemove=e=>{const r=canvas.getBoundingClientRect();const x=(e.clientX-r.left)*canvas.width/r.width,y=(e.clientY-r.top)*canvas.height/r.height;let nearest=null,dist=100;for(const item of window._hit){const d=Math.hypot(item.x-x,item.y-y);if(d<dist){dist=d;nearest=item.c}}if(nearest&&dist<24)el('pick').textContent=`Voxel ${nearest.key} · x ${fmt(nearest.x)} mm, y ${fmt(nearest.y)} mm, z ${fmt(nearest.z)} mm · ${nearest.v3Measured?'direkt in V3 gemessen':nearest.v2Measured?'bereits in V2 gemessen':'nur geschätzt'}${nearest.held?' · ≥100 ms im Voxel':''}`};
+setup();
+</script>
+</html>

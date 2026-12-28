@@ -9,6 +9,14 @@ In der aktiven Projektumgebung direkt eingeben. Im neuen Terminal genügt
 | --- | --- |
 | `model` | Modell wählen und ohne Policy im MuJoCo-Viewer öffnen. `model -l` zeigt nur die Liste |
 | `model 1` | Parametrischer Versuchsarm wie bei `train --arm` |
+| `model robots/conti/arm_example.json` | Modell aus einer Arm-Parameterdatei öffnen |
+| `sweep` | V3.5-Workspace laden oder sieben Spuren auf dem 0,2-N·m-Modell messen |
+| `sweep --force` | V3.5-Rohmessungen vollständig neu aufnehmen |
+| `sweep --edge-mm 5` | Bestehende Rohmessungen ohne Neusimulation feiner rastern; ohne Raw-Cache zuerst messen |
+| `sweep --map` | Letzte interaktive Workspace-Karte öffnen |
+| `sweep --view` | Standardspur `slow_shared` im nativen MuJoCo-Viewer abspielen |
+| `sweep --view --trace slow_shared --speed 05` | Gespeicherte V3.5-Spur mit 0,5×-Tempo abspielen |
+| `sweep full45 05 --folder logs/conti/arm-v2` | Ältere V2-Aufnahme weiterhin im MuJoCo-Viewer abspielen |
 | `model 2` | Modell und Motorgrenzen aus der lokalen Config |
 | `model run` | Gespeichertes Modell des mit `rr` gewählten Runs |
 | `model datei.xml` | Eigene XML mit den darin gespeicherten Motorgrenzen öffnen |
@@ -22,9 +30,12 @@ In der aktiven Projektumgebung direkt eingeben. Im neuen Terminal genügt
 | `tests` · `tests 05` | Dieselben 500 Fälle im Viewer mit Bericht |
 | `train` | Training mit W&B, Validierung und anschließendem Abschlusstest |
 | `train --smoke` | Kurzer Pipeline-Check ohne W&B und Abschlusstest |
-| `train --arm --pilot` | Fünf Module, lokaler PPO-Kurzlauf mit 8.192 Transitions und zwei Validierungen |
-| `train --arm` | Langes Training des Versuchsprofils mit W&B und lokalem Trainingsbudget |
-| `train --arm --smoke --imu-boundary 3` | Zwei IMUs an Spitze und Ende von Modul 3 testen |
+| `python -m robots.conti.run --arm [JSON] --prepare-only` | Arbeitsraum und 20 Startposen erzeugen oder laden, ohne PPO oder W&B |
+| `python -m robots.conti.run --arm --workspace PATH --prepare-only` | Ein genaues Workspace-Artefakt laden und auf Modellkompatibilität prüfen |
+| `python -m robots.conti.run --arm --reuse [PATH] --prepare-only` | Workspace-Artefakt explizit übernehmen und Provenienz bewahren |
+| `python -m robots.conti.run --arm --resweep --prepare-only` | V3.5-Rohmessungen neu aufnehmen und Workspace-Artefakt speichern |
+| `train --arm` | Stable-Arm-Pfad mit separat gemessenen Trainings- und Validierungszielen |
+| `train --arm robots/conti/arm_example.json` | Stable-Arm-Pfad mit Parameterdatei und getrennten Zielen |
 
 **Modell auswählen** · Die ersten beiden Nummern bleiben fest. Danach folgen
 Runs mit Checkpoint (neueste zuerst) und generierte XMLs aus `assets/`.
@@ -41,8 +52,8 @@ oder Config den Viewer neu starten. Ohne installierten Shortcut öffnet
 **Logs lesen** · Unter `tracking/monitor_logs/` enthalten [`check.txt` und
 `train.txt`](#monitor-logs-lesen) ausgerichtete Spalten und eine Leerzeile je Validierung.
 
-Für den **parametrischen Arm** funktionieren `rr`, `diagnostics` und `dia 12 05`.
-`score` und `tests` setzen das Nominalmodell der 500 Abschlusstests voraus.
+Für neue **Arm-Runs** verwenden `score` und `tests` die 500 Fälle neben dem
+Checkpoint. Ältere Arm-Runs ohne Voxelkarte unterstützen nur Diagnosen.
 [Modellparameter und Segmentmodell](parametric_model.md)
 
 `05` = 0,5×, `025` = 0,25×, `2` = 2×. Auch `0.5` und `0,5` funktionieren.
@@ -308,18 +319,20 @@ Berichte. Nur vertrauenswürdige Checkpoints laden.
 
 | Metrik | Bedeutung |
 | --- | --- |
-| `validation/success_rate` | 20 Episoden insgesamt alle 15.000 Vector Steps, bei 26 Workern alle 390.000 Transitions |
+| `validation/success_rate` | Arm mit 40 Episoden alle 30.000 Vector Steps, Nominalmodell mit 20 alle 15.000 |
+| `validation/fixed_success_rate` · `validation/random_success_rate` | Arm mit je 20 festen und wechselnden Fällen |
+| `selection/success_rate` | Gewinner der erweiterten Arm-Validierung auf 100 separaten Fällen |
 | `test/success_rate` | Anteil erfolgreicher Fälle am vollständigen 500er-Test, inklusive fehlgeschlagener Resets im Nenner |
 | `test/cases`, `test/successes`, `test/suite_version`, `test/suite_sha256` | Stichprobe, Erfolge und Identität des Testsatzes |
 | `partial_test/*` | Teiltests und Diagnosen, getrennt vom vollständigen Ergebnis |
 
-SB3 wählt den Checkpoint nach dem mittleren Return der Validierung aus.
+Der Arm wählt nach Erfolgsquote, das Nominalmodell nach mittlerem Return.
 Nur Training aktualisiert `VecNormalize`. Evaluation und Replay verwenden
 eingefrorene Statistiken, dieselbe XML und die gespeicherte Config. Neue
 Checkpoints prüfen alle vier Dateien gemeinsam. Fehlt vor Trainingsende
-eine Validierung, wird der letzte Stand gespeichert.
+eine Validierung, validiert der Arm den letzten Stand einmal.
 
-**Die 500 Fälle bleiben dem Abschlusstest vorbehalten.** Im neuen
+**Die 500 Fälle bleiben dem Abschlusstest vorbehalten.** Im nominalen
 `test_cases_v2.json` entsprechen 130 Paare der Trainingsgeometrie, 54 haben
 einen kürzeren Weg und 316 Ziele liegen außerhalb des Trainingssektors.
 Die Aufteilung steht in `sampling_groups` und in W&B unter `test/<Gruppe>/`.
@@ -400,30 +413,193 @@ Für die Rohdateien in VS Code bietet [Rainbow CSV](https://marketplace.visualst
 nur die Anzeige aus. Für die erste Metadatenzeile `rainbow_csv.comment_prefix`
 auf `#` setzen.
 
-## Fünf Module mit Kompression
+## Parametrischer Arm
 
 ```bash
-python -m robots.conti.arm_check --xml /tmp/conti-arm.xml
-python -m mujoco.viewer --mjcf=/tmp/conti-arm.xml
-train --arm --pilot
-rr
-dia 7 05
+model 1
+model robots/conti/arm_example.json
+python -m robots.conti.run --arm robots/conti/arm_example.json --prepare-only
 ```
 
-`arm_check` schreibt nur neue Dateien. Ohne `--xml` prüft es temporär.
-Das Profil verwendet fünf Module à 100 mm und 28 g mit je drei Elementen.
-Eine Action entspricht 100 × 100 µs. −1, 0 und +1 ergeben 0, 0,005 und 0,010 N·m.
-Das Reset-Maximum liegt bei 0,0075 N·m. Die 45° pro Modul sind ein Soft Limit
-im Reward. Die Biegesteifigkeit und Dämpfung stammen aus dem
-[unbestätigten Versuch](../../docs/experiments/conti-upright.md).
+Ohne JSON nutzt die Vorbereitung das aktuelle fünfmodulige Profil mit 0,2 N·m
+maximalem Sollmoment je Motor. Eine Parameterdatei überschreibt die angegebenen
+Werte. `max_control_torque_nm` ist das maximale Sollmoment je Motor.
+`goal_distance` ist der Erfolgsradius. `--goal-mm` kann ihn direkt übersteuern.
+`arm_example.json` beschreibt vier Module à 120 mm mit gemischter Elementzahl,
+0,009 N·m je Motor und 40 mm Zielradius. Berichte und Viewer verwenden den
+Limitwert des jeweils geladenen Modells. Die 45° je Modul wirken ausschließlich
+als Reward-Penalty, nicht als Anschlag.
 
-Das Profil setzt die Modellparameter, das 50-mm-Ziel und die IMU-Auswahl selbst.
-Der Startabstand zum Ziel liegt über 55 mm. Vor dem Training werden 12 Trainingsziele
-und 8 separate Validierungsziele eingeschwungen und mit dem Run gespeichert.
-`--imu-boundary 1` bis `4` ergänzt eine lokale IMU nach dem gewählten Modul.
-`--pilot` und `--smoke` verwenden die versionierte Baseline ohne W&B.
-Die normale Variante `train --arm` übernimmt Algorithmus, Worker und Budget
-aus der lokalen Config. Alle drei überspringen den nominalen Abschlusstest.
+`--prepare-only` löst gemessene Belegung, Grid und Startposen auf, ohne PPO,
+Tests oder W&B. `--workspace PATH` verlangt exakt passende Physik, Armlänge
+und Zielradius. `--reuse PATH` übernimmt bei gleicher Gesamtlänge gemessene
+Zellen ausdrücklich als Transfer. Bei geänderter Physik werden 20 Startposen
+neu gemessen; die Zellen behalten ihre Ursprungsmodell-ID und zählen nicht als
+Messung unter der Zielphysik. `--resweep` erzwingt neue Messspuren, auch wenn
+ein Cache-Treffer existiert. `--edge-mm` und `--goal-mm` ändern Raster
+beziehungsweise Zielradius. `--sweep-workers` setzt parallele Messprozesse,
+standardmäßig vier.
+
+`train --arm` ohne Workspace-Schalter behält den Stable-Pipelinepfad mit
+separat gemessenen Trainings- und Validierungszielen bei. Die Workspace-Seite
+erzeugt dabei keine Voxelziele oder Splits; voxelbasiertes Armtraining gehört
+zur Validation-Seite.
+
+Für das Viermodul-Beispiel reichen 20 gemessene Starts bei 50 mm Zielradius
+plus 5 mm Abstand nicht als Garantie für alle zentralen Zellen. Das Beispiel
+verwendet deshalb 40 mm. `--imu-boundary` liegt zwischen 1 und `n−1`. Beim
+Fünfmodul-Profil sind das 1 bis 4. Die Option ergänzt eine zweite IMU hinter
+dem gewählten Modul.
+
+## Arbeitsraum und Sweeps
+
+`sweep` löst einen modell- und rastergebundenen Workspace auf. Bei einem
+frischen Cache misst es mit dem geladenen Armmodell sieben Rohspuren neu:
+vier V3.1-Dreiecke (slow/fast × shared/independent) und drei reproduzierbare
+V3.4 Random-Bursts mit Seeds 20261231–20261233. Standardprofil ist der
+fünfmodulige Arm mit 0,2 N·m je Motor. Die Messung läuft standardmäßig mit
+einem separaten MuJoCo-Worker bei nice +15, BLAS=1 und RAM-Wartegrenze 1,5 GB.
+Zwanzig passende Startposen werden geladen oder separat gemessen.
+
+Der versionierte Raw-Cache unter `logs/conti/workspaces/raw-v3.5/` wird anhand
+des effektiven XML-Hashes geprüft. `sweep --force` nimmt alle sieben Spuren
+neu auf und setzt den Raw-Cache-Verweis erst nach Abschluss. `--edge-mm`
+wertet denselben Raw-Cache mit einem anderen Raster erneut aus, ohne die
+Physik zu simulieren. Für gleichbleibende Physik bleibt der Raw-Cache über
+Aufrufe erhalten. Die Workspace-Datei enthält vier benannte Layer:
+`measured_cells`, `rotated_cells`, `hull_cells` und
+`workspace_cells`. Die direkte Messung bleibt getrennt; die finale
+Trainingsbelegung ist die deduplizierte Vereinigung aus center-geprüfter
+Messung und Hülle. Rotierte und Hüllenzellen sind als Schätzungen markiert.
+Die Hülle nutzt `r=hypot(x,y)`, 1°-Polar-Bins, PCHIP innen und adaptiven
+PCHIP außen mit vier zusätzlichen Stützstellen, 9 mm Pad und
+`qpos_spring`-Länge bei g=0. Leere Polar-Bins bleiben leer. Zellzentren der
+Schätzung und des finalen Workspace bleiben innerhalb L. Der Workspace
+enthält keine Split-Zuordnung und ändert keine Trainingsziele.
+
+Die interaktive Karte zeigt Höhe gegen Achsabstand, signiertes XZ und
+Draufsicht XY auf festen Millimeterachsen. Ihre Layer-Schalter bewahren die
+gemessene, rotierte, geschätzte und finale Belegung getrennt. V2-Aufnahmen wie
+`full45` und `arc` bleiben als native MuJoCo-Replays verfügbar.
+
+```bash
+sweep
+sweep --force
+sweep --edge-mm 5
+sweep --map
+sweep --view --trace slow_shared --speed 05
+sweep full45 05 --folder logs/conti/arm-v2
+python -m robots.conti.run --arm --prepare-only
+python -m robots.conti.run --arm --resweep --prepare-only
+```
+
+Der explizite Viewer-Pfad akzeptiert weiterhin `sweep full45 05`,
+`sweep arc 05` und `--folder`. `--workers` bei `sweep` sowie
+`--sweep-workers` bei `train --arm --prepare-only` steuern die Zahl der
+separaten Messworker; Standard ist 1. `--workspace PATH` verlangt ein
+passendes Artefakt. `--reuse PATH` bewahrt Übertragungs-Provenienz. Das
+gebündelte `workspace_v2.json` bleibt ein historischer 10-mN·m-Vergleich,
+kein Ersatz für die 0,2-N·m-Rohmessungen. Messwerte und Reproduktion stehen
+im [V3.5-Experimentbericht](../../docs/experiments/conti-workspace-v35.md).
+
+Sweep V3 vergleicht den dichten 0–45°-Referenzsektor, unabhängige Richtungen
+außerhalb des Sektors und dynamische Mix4-Lastwechsel mit Rotations- und
+Hüllennäherungen. Er schreibt in einen separaten Experimentordner und ändert
+keine Trainingskarte. Die RAM-Schranke pausiert bei weniger als 1 GB
+verfügbarem Speicher; `--resume` setzt einen unterbrochenen Ordner fort.
+
+```bash
+python -m robots.conti.sweep_v3 --source logs/conti/workspaces/4947a9680f606c169c20 \
+  --out logs/conti/experiments/sweep-v3-MESSUNG
+python -m robots.conti.sweep_v3 --source logs/conti/workspaces/4947a9680f606c169c20 \
+  --out logs/conti/experiments/sweep-v3-MESSUNG --resume
+python -m robots.conti.sweep_v3 --out logs/conti/experiments/sweep-v3-MESSUNG --analyze-only
+```
+
+`comparison.html` zeigt gemessene Voxel, Halteindizien und geschätzte
+Zusatzvoxel getrennt. Nur direkt beobachtete V3-Zellen gelten als unabhängig
+bestätigt; Rotationen, Interpolation und Hüllenfüllung sind Vergleichsprofile.
+
+## Sweep V3.1 · 2D-XZ-Messung
+
+V3.1 misst M1/M3 als gegenüberliegendes Paar und setzt M2=M4 auf variable
+Vorspannungsstufen von 0 bis 100 %. Pro Stufe durchlaufen langsame und schnelle
+Dreiecke die volle vorzeichenbehaftete Differenz; unabhängige Läufe variieren
+zusätzlich den gemeinsamen Zug. Eine reproduzierbare Zufallsfolge mit Seed
+20261227 ergänzt variable Rampen. Der Lauf nutzt ausschließlich die vorhandene
+0,2-N·m-XML und 2D-XZ-Physiksimulation. Er schreibt in einen separaten
+Experimentordner und ändert weder RL-Ziele noch V2/V3-Daten.
+
+Jede Spur speichert die TCP-Punkte beider Seiten und Motorbefehle. Die
+Vergleichskarte zeigt signierte XZ-Messungen, |x|-Faltung und eine Rotation
+des gemessenen radialen Höhenprofils als getrennte Ebenen. Die innere und
+äußere Kontur werden pro tatsächlich belegtem 1°-Polar-Bin bestimmt. Leere
+Winkel bleiben leer. Eine einstellbare Erweiterung bis 30 mm und die daraus
+entstehenden Zellen sind als Schätzung markiert. Seitenabweichung, obere
+Lücke bei r=20–75 mm und z=420–500 mm, äußerer Bereich ab 350 mm und Laufzeit
+werden separat ausgewiesen.
+
+Die kontinuierlichen Spuren enthalten keine Halteplateaus. Sie liefern daher
+keine Halte- oder Stabilitätsindizien.
+
+```bash
+python -m robots.conti.sweep_v3_1 \
+  --source logs/conti/workspaces/4947a9680f606c169c20 \
+  --v3-source logs/conti/experiments/sweep-v3-20261227-1620 \
+  --out logs/conti/experiments/sweep-v3.1-MESSUNG
+python -m robots.conti.sweep_v3_1 --out logs/conti/experiments/sweep-v3.1-MESSUNG --resume
+python -m robots.conti.sweep_v3_1 --out logs/conti/experiments/sweep-v3.1-MESSUNG --analyze-only
+```
+
+Ein einzelner CPU-Worker erhält `nice +15`; BLAS-Threads sind auf eins
+begrenzt. Der RAM-Wächter pausiert bei weniger als 1 GB verfügbarem Speicher.
+Rohspuren und Manifest werden atomar geschrieben, sodass `--resume` nach einer
+Unterbrechung fortsetzt.
+
+## Gepaarter Random-2D-Vergleich
+
+`sweep_v3_1_random` vergleicht den alten Random-Generator, M1- und M3-
+Einmotorvarianten, ein feines Low-Preload-Raster und schnelle unabhängige
+Rampenziele. Jedes Verfahren fährt 2.000 Control-Schritte mit drei gleichen,
+gepaarten Seeds. Es zeigt direkt gemessene XZ-Zellen, neue Zellen gegenüber
+den langsamen/schnellen V3.1-Spuren, nach Rotation geschätzte 3D-Voxel,
+Lückenzellen, Außenrand und Seedstreuung. Die Vergleichskarte verwendet feste
+Achsen; alle 3D-Rotationen bleiben Schätzungen.
+
+```bash
+python -m robots.conti.sweep_v3_1_random \
+  --source logs/conti/experiments/sweep-v3.1-20261227-174400 \
+  --out logs/conti/experiments/sweep-v3.1-random-MESSUNG \
+  --budget 2000 --seeds 20261228 20261229 20261230 --min-free-gib 1.5
+python -m robots.conti.sweep_v3_1_random \
+  --out logs/conti/experiments/sweep-v3.1-random-MESSUNG --resume
+python -m robots.conti.sweep_v3_1_random \
+  --out logs/conti/experiments/sweep-v3.1-random-MESSUNG --analyze-only
+```
+
+Die V3.1-Randommessung ergänzt weder RL-Ziele noch V2/V3-Karten.
+Methodik, Ergebnisse und Limitationen stehen in den
+[Messnotizen](../../docs/experiments/conti-workspace.md#gepaarter-random-2d-vergleich-v31).
+
+Jeder TCP-Punkt innerhalb der oberen Halbkugel zählt; die unterhalb der Base
+gemessenen Zellen werden separat ausgegraut und nicht gesampelt. Das besuchte
+Voxel ist eine Reachability-Schätzung, kein Nachweis für sicheres Halten.
+Jeder Worker zieht jedes Trainingsvoxel einmal pro Zyklus. Rund 25 % werden
+auf feste, wechselnde, erweiterte Validierung und Test verteilt. Mehr Details
+und historische Ergebnisse stehen in den [Messnotizen](../../docs/experiments/conti-voxels.md).
+
+Alle 30.000 Vector Steps laufen 20 feste und 20 wechselnde Validierungsfälle.
+Diese Workspace-Stufe nutzt den regulären Evaluations-Callback. Das Ranking der
+besten drei Checkpoints und der 500er-Test für den Gewinner gehören zum
+aufbauenden Validation-Branch. `--skip-test` lässt den Abschlusstest aus.
+
+Für künftige Validierungen mit aktualisiertem Code zeigen die Episode-Felder
+`reset_max_bend_deg`, `over_limit_at_reset` und `crossed_limit_from_within`,
+ob ein Peak über 45° schon im Reset vorlag oder erst nach der ersten Action
+entstand. Aggregierte `bending`-Werte werden in `eval-*.json` und `summary.json`
+gespeichert. Die sechs vorliegenden Evaluationen enthalten diese Felder noch
+nicht. Bei 125 von 127 Episoden mit Peak über 45° lag der Reset bereits über
+der Schwelle. Daraus folgt keine Kausalbehauptung über die Policy.
 
 ## Modell und Policy
 
