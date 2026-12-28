@@ -125,6 +125,8 @@ def generate_cases(config, count=500, seed=20261224, workers=1):
 def suite_path(config, path=None):
     if path is not None:
         return Path(path)
+    if config.get("arm_profile"):
+        raise ValueError("The nominal 500 cases use different physics. Use diagnostics or dia for this arm.")
     return LEGACY_CASES if config.get("legacy_checkpoint") else DEFAULT_CASES
 
 

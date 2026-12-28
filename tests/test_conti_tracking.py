@@ -110,7 +110,8 @@ class MetricTests(unittest.TestCase):
         model.get_vec_normalize_env.return_value = None
         model.predict.return_value = (None, None)
         run = Mock(disabled=False)
-        callback = ValidationCallback(env, run=run, eval_freq=2, n_eval_episodes=5, warn=False, verbose=0)
+        callback = ValidationCallback(env, run=run, eval_freq=2, n_eval_episodes=5, warn=False,
+                                      verbose=0, fixed_seed=1111)
         callback.init_callback(model)
         for model.num_timesteps in (8, 16, 24, 32):
             self.assertTrue(callback.on_step())
@@ -119,6 +120,7 @@ class MetricTests(unittest.TestCase):
             call({"validation/success_rate": 0.4, "validation/transitions": 32}),
         ])
         self.assertEqual(env.step.call_count, 6)
+        self.assertEqual(env.seed.call_args_list, [call(1111), call(1111)])
         env.step.return_value = (None, np.zeros(2), [True, True], [{}, {"is_success": True}])
         callback.on_step()
         with self.assertRaisesRegex(RuntimeError, "Expected 5 validation is_success flags"):

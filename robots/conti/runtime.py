@@ -37,6 +37,9 @@ def make_envs(config, count=1, *, training=False, seed=None, vector_class=DummyV
     """Build the same monitored stack. Only training updates the statistics."""
     if stats is not None and training:
         raise ValueError("A checkpoint may only be opened with frozen statistics.")
+    if not training and "validation_targets_m" in config:
+        config = dict(config, training_targets_m=config["validation_targets_m"],
+                      validation_stride=count)
     vec = make_vec_env(
         RobotWorldEnv, n_envs=count, seed=seed, vec_env_cls=vector_class,
         env_kwargs={"config": config, "render_mode": render_mode},

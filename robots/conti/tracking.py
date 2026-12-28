@@ -79,15 +79,19 @@ def log_test_summary(run, summary):
 class ValidationCallback(EvalCallback):
     """Reuse SB3's terminal success flags across all validation workers."""
 
-    def __init__(self, *args, run=None, **kwargs):
+    def __init__(self, *args, run=None, fixed_seed=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.run = run
+        self.fixed_seed = fixed_seed
         if run is not None and not run.disabled:
             run.define_metric("validation/success_rate", step_metric="validation/transitions")
 
     def _on_step(self):
+        evaluating = self.eval_freq > 0 and self.n_calls % self.eval_freq == 0
+        if evaluating and self.fixed_seed is not None:
+            self.eval_env.seed(self.fixed_seed)
         keep_training = super()._on_step()
-        if self.eval_freq > 0 and self.n_calls % self.eval_freq == 0:
+        if evaluating:
             successes = self._is_success_buffer
             if len(successes) != self.n_eval_episodes:
                 raise RuntimeError(f"Expected {self.n_eval_episodes} validation is_success flags, got {len(successes)}.")

@@ -44,12 +44,17 @@ class SaveCheckpointStats(AutoSaveVecNormalize):
 def _make_envs(config, count, *, training):
     """Build monitored vector environments with the appropriate normalization."""
     phase = "train" if training else "check"
+    metrics = TRAIN_METRICS if training else EVAL_METRICS
+    if config.get("arm_profile"):
+        metrics += ("peak_compression_mm", "peak_bend_deg", "min_tcp_height_m")
+        if training:
+            metrics += ("is_success", "floor_crash")
     return make_envs(
         config, count, training=training,
         seed=config.get("seed", 42) if training else 1111,
         vector_class=SubprocVecEnv if training else DummyVecEnv,
         monitor_dir=str(output_path(config, "monitor_logs") / phase),
-        metrics=TRAIN_METRICS if training else EVAL_METRICS,
+        metrics=metrics,
     )
 
 
@@ -57,6 +62,7 @@ def _evaluation_callback(eval_env, config, checkpoint_dir, run):
     """Stop after stalled evaluations; save normalization with each best policy."""
     return ValidationCallback(
         eval_env, run=run,
+        fixed_seed=1111 if config.get("arm_profile") else None,
         best_model_save_path=str(checkpoint_dir),
         log_path=str(output_path(config, "validation")),
         eval_freq=config.get("eval_freq", 5555),

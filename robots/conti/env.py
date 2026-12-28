@@ -63,6 +63,10 @@ class RobotWorldEnv(gym.Env):
             control = float(config.get("max_control_torque_nm", torque))
             if not 0 < control <= torque:
                 raise ValueError("max_control_torque_nm must be positive and <= max_motor_torque_nm.")
+            # A local six-ball config must never silently raise the arm trial's control range.
+            guard = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_NUMERIC, "operating_limit_nm")
+            if guard >= 0 and control > self.model.numeric(guard).data[0]:
+                raise ValueError("Control exceeds XML operating_limit_nm. Use the matching arm profile.")
             self.model.actuator_gear[:, 0] = -1.0 / radius
             self.model.actuator_ctrlrange[:] = [0, control]
             self.model.actuator_ctrllimited[:] = True
@@ -99,6 +103,14 @@ class RobotWorldEnv(gym.Env):
         self._tcp_velocity = np.empty(6)
 
         self.goal_distance = config.get("goal_distance", 0.1)
+        self.targets = None
+        self.validation_stride = config.get("validation_stride")
+        self._goal_index = 0
+        if "training_targets_m" in config:
+            self.targets = np.array(config["training_targets_m"], dtype=float, copy=True)
+            if (self.targets.ndim != 2 or self.targets.shape[1] != 3 or not len(self.targets)
+                    or not np.isfinite(self.targets).all()):
+                raise ValueError("training_targets_m must contain finite XYZ triples.")
         self.max_steps = config.get("max_steps", 1_000)
         self.truncated_distance_steps = config["truncated_distance_steps"]
         self.duration_in_target = config["duration_in_target"]
@@ -113,6 +125,12 @@ class RobotWorldEnv(gym.Env):
 
         self.bending = ModuleBending(self.model, config.get("bending_limit_deg", 45),
                                      config.get("bending_reward_weight", 0))
+        self.module_slides = None
+        if config.get("arm_profile"):
+            indices = self.model.jnt_qposadr[self.model.jnt_type == mujoco.mjtJoint.mjJNT_SLIDE]
+            self.module_slides = indices.reshape(5, -1)
+            if not self.module_slides.size:
+                raise ValueError("The arm trial requires five modules with compression slides.")
         self.options = None
         self.target_pos = np.array([])
         self.steps_passed = 0
@@ -147,6 +165,8 @@ class RobotWorldEnv(gym.Env):
         supplies persistent replay defaults.
         """
         super().reset(seed=seed)
+        if self.validation_stride and seed is not None:
+            self._goal_index = seed % self.validation_stride
         mujoco.mj_resetData(self.model, self.data)
         self._episode_options = deepcopy(self.options if options is None else options)
         self.info = {}
@@ -192,6 +212,11 @@ class RobotWorldEnv(gym.Env):
                             * self.model.actuator_ctrlrange[:, 1] * self.reset_torque_fraction)
             self.data.ctrl[:] = controls
             if self._settle_robot() and ((self.legacy_checkpoint and fixed) or not self.check_floor_collision()):
+                if self.validation_stride and not fixed:
+                    goal = self.targets[self._goal_index % len(self.targets)]
+                    if np.linalg.norm(goal - self.data.site("tcp").xpos) <= self.goal_distance + .005:
+                        self._reset_failure = "validation start too close to the selected goal"
+                        continue
                 self.info["reset_attempts"] = attempt
                 return
         raise ResetError(f"No stable, collision-free start after {attempts} attempt(s): {self._reset_failure}")
@@ -244,6 +269,17 @@ class RobotWorldEnv(gym.Env):
             return
 
         tcp_pos = self.data.site("tcp").xpos
+        if self.validation_stride:
+            self.target_pos = self.targets[self._goal_index % len(self.targets)].copy()
+            self._goal_index += self.validation_stride
+            return
+        if self.targets is not None:
+            distances = np.linalg.norm(self.targets - tcp_pos, axis=1)
+            candidates = np.flatnonzero(distances > self.goal_distance + .005)
+            if not candidates.size:
+                raise ResetError("No measured target outside the starting goal radius plus 5 mm.")
+            self.target_pos = self.targets[self.np_random.choice(candidates)].copy()
+            return
         for _ in range(1000):
             self.target_pos = self.calculate_target_for_sphere()
             if np.linalg.norm(tcp_pos - self.target_pos) > TRAIN_MIN_DISTANCE_M:
@@ -299,6 +335,14 @@ class RobotWorldEnv(gym.Env):
             "total_steps_passed_in_goal_range": self.steps_passed_in_goal_range_total,
         })
         reward = self.calculate_reward(self.info)
+        if self.module_slides is not None:
+            # Simulation diagnostics only. Never feed unmeasured compression to the actor.
+            self.info["module_compression_m"] = -self.data.qpos[self.module_slides].sum(axis=1)
+            self.info["peak_compression_mm"] = max(self.info.get("peak_compression_mm", 0.),
+                                                   1000 * self.info["module_compression_m"].max())
+            self.info["peak_bend_deg"] = max(self.info.get("peak_bend_deg", 0.),
+                                             self.info["module_angles_deg"].max())
+            self.info["min_tcp_height_m"] = min(self.info.get("min_tcp_height_m", np.inf), tcp_pos[2])
         # Vector environments reset immediately on done, before callers can query get_rewards().
         self.info["rewards"] = self.rewards.copy()
         self.info["is_success"] = bool(stayed_in_target)

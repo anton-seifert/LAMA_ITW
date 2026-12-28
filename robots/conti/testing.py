@@ -50,7 +50,10 @@ def evaluate_case(model, env, case, config, playback=None):
     if "start_tcp_m" in case:
         distance = float(np.linalg.norm(np.asarray(case["start_tcp_m"]) - case["target_pos"]))
         row["initial_distance_m"] = distance
-        if not target_in_training_sector(case["target_pos"]):
+        if "training_targets_m" in config:
+            row["sampling_group"] = ("training_goal" if list(case["target_pos"]) in config["training_targets_m"]
+                                     else "separate_goal")
+        elif not target_in_training_sector(case["target_pos"]):
             row["sampling_group"] = "outside_sector"
         elif distance <= TRAIN_MIN_DISTANCE_M:
             row["sampling_group"] = "short_start_distance"
@@ -63,6 +66,7 @@ def evaluate_case(model, env, case, config, playback=None):
     limit = config.get("max_control_torque_nm", config.get("max_motor_torque_nm"))
     saturated = 0
     peak_angles = None
+    peak_compression = None
     target_radius = np.linalg.norm(case["target_pos"])
     try:
         for reward, info in episode(model, env, case, include_reset=playback is not None):
@@ -80,6 +84,10 @@ def evaluate_case(model, env, case, config, playback=None):
             saturated += int(np.any(info["motor_torque_nm"] >= limit * (1 - 1e-7)))
             angles = info["module_angles_deg"]
             peak_angles = angles.copy() if peak_angles is None else np.maximum(peak_angles, angles)
+            if "module_compression_m" in info:
+                compression = info["module_compression_m"]
+                peak_compression = (compression.copy() if peak_compression is None
+                                    else np.maximum(peak_compression, compression))
             if step == 1 and "start_tcp_m" in case:
                 row["first_step_drift_m"] = float(np.linalg.norm(info["tcp"] - case["start_tcp_m"]))
             action_change += float(info["energy"])
@@ -111,6 +119,8 @@ def evaluate_case(model, env, case, config, playback=None):
     })
     for module, angle in enumerate(peak_angles, start=1):
         row[f"peak_module_{module}_deg"] = float(angle)
+        if peak_compression is not None:
+            row[f"peak_module_{module}_compression_mm"] = float(peak_compression[module - 1] * 1000)
     return row
 
 

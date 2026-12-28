@@ -7,6 +7,7 @@ import sys
 import argparse
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 if __package__ in (None, ""):
@@ -33,12 +34,12 @@ def main(config=None, *, evaluate=True, cases_path=None):
     return train(config=config)
 
 
-def smoke():
+def smoke(config=None):
     """Run two short PPO rollouts on the baseline, without the held-out suite."""
     from robots.conti.config_baseline import get_config as baseline
     from robots.conti.runtime import episode, load_checkpoint_config, open_policy
 
-    config = baseline()
+    config = baseline() if config is None else config
     config.update(timestamp=config["timestamp"] + "-smoke", n_train_envs=2,
                   max_steps=8, timesteps_per_env=12, n_check_envs=2,
                   n_eval_episodes=3, eval_freq=6)
@@ -55,10 +56,35 @@ def cli():
     mode.add_argument("--skip-test", action="store_true", help="Train without running the held-out evaluation.")
     mode.add_argument("--cases", type=Path, help="Separate matching benchmark for another robot model.")
     mode.add_argument("--smoke", action="store_true",
-                      help="Check the baseline PPO pipeline with 24 transitions, no W&B or benchmark.")
+                      help="Check PPO with 24 transitions, no W&B or benchmark.")
+    parser.add_argument("--arm", action="store_true", help="Five-module upright trial, separate measured goals.")
+    parser.add_argument("--imu-boundary", type=int, choices=range(1, 5),
+                        help="Use a second IMU after this module with --arm.")
+    mode.add_argument("--pilot", action="store_true", help="Short local --arm PPO run with validation.")
     args = parser.parse_args()
-    if args.smoke:
+    if not args.arm and (args.imu_boundary is not None or args.pilot):
+        parser.error("--imu-boundary and --pilot require --arm")
+    if args.smoke or args.pilot:
         os.environ["WANDB_MODE"] = "disabled"
+    if args.arm:
+        from robots.conti.arm import add_targets, arm_config, pilot_config
+        from robots.conti.config_baseline import get_config as baseline
+
+        with TemporaryDirectory() as tmp:
+            base = baseline() if args.smoke or args.pilot else get_config()
+            config = arm_config(base, Path(tmp) / "arm.xml", imu_boundary=args.imu_boundary)
+            print("Upright trial, 0.010 Nm per motor. Measuring separate training and validation goals.",
+                  flush=True)
+            add_targets(config)
+            if args.smoke:
+                return smoke(config)
+            if args.pilot:
+                pilot_config(config)
+            if args.cases is None:
+                print("Skipping the nominal six-module benchmark for this arm.", flush=True)
+            main(config, evaluate=args.cases is not None, cases_path=args.cases)
+            return
+    if args.smoke:
         return smoke()
     main(evaluate=not args.skip_test, cases_path=args.cases)
 
