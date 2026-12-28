@@ -1,6 +1,6 @@
 # Conti · Übergabe
 
-**Stand 29.12.2026 · lokaler Branch `codex/sweep-p22-workspace` · Issue [#22](https://github.com/anton-seifert/LAMA_ITW/issues/22).** Vor weiterer Arbeit `git status -sb` prüfen; der V3.5-Workspace-Patch ist lokal und noch nicht committet. Es gab keinen Push.
+**Stand 29.12.2026 · lokaler Branch `codex/sweep-p22-workspace` · Issue [#22](https://github.com/anton-seifert/LAMA_ITW/issues/22).** V3.5-Code-Commit `916dbb5`, Doku-Commit `9008d8c`; beide lokal, nicht gepusht. Vor weiterer Arbeit `git status -sb` prüfen.
 
 Der Workspace-Resolver misst bei leerem Cache sieben V3.5-Spuren auf dem 0,2-N·m-Modell, speichert sie im eigenen versionierten Raw-Cache und leitet Raster aus denselben Messungen ab. 10-mm- und 5-mm-Workspaces sowie interaktive Karten wurden erzeugt. Die Layer `measured_cells`, `rotated_cells`, `hull_cells` und `workspace_cells` bleiben getrennt; Workspace enthält keine Splits und ändert keine RL-Ziele.
 
