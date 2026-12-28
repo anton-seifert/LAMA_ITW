@@ -74,7 +74,7 @@ def cli():
     parser.add_argument("--holdout", type=float, help="Combined validation and test share (default 0.25).")
     parser.add_argument("--region-size", type=int, help="Use a fixed connected field size instead of a proportional split.")
     parser.add_argument("--workspace-seed", type=int, help="Deterministic split seed (default 613).")
-    parser.add_argument("--sweep-workers", type=int, help="Concurrent measurement processes (default 4).")
+    parser.add_argument("--sweep-workers", type=int, help="Concurrent sweep workers (default 1).")
     args = parser.parse_args()
     split_args = args.holdout is not None or args.region_size is not None
     grid_args = args.edge_mm is not None
@@ -92,7 +92,7 @@ def cli():
         os.environ["WANDB_MODE"] = "disabled"
     if args.arm:
         from robots.conti.arm import arm_config, pilot_config
-        from robots.conti.arm_workspace import resolve as resolve_workspace
+        from robots.conti.workspace_pipeline import resolve as resolve_workspace
         from robots.conti.config_baseline import get_config as baseline
 
         with TemporaryDirectory() as tmp:
@@ -103,7 +103,7 @@ def cli():
                 if args.prepare_only:
                     work = resolve_workspace(config, exact=args.workspace, resweep=args.resweep,
                                              reuse=args.reuse, edge_mm=args.edge_mm,
-                                             workers=4 if args.sweep_workers is None else args.sweep_workers)
+                                             workers=1 if args.sweep_workers is None else args.sweep_workers)
                     split = None
                 else:
                     from robots.conti.workspace_validation import resolve as resolve_validation
@@ -115,12 +115,15 @@ def cli():
                         split_options_explicit=split_options_explicit,
                         holdout_explicit=args.holdout is not None,
                         seed_explicit=args.workspace_seed is not None,
-                        workers=4 if args.sweep_workers is None else args.sweep_workers,
+                        workers=1 if args.sweep_workers is None else args.sweep_workers,
                     )
             except (ValueError, OSError, FloatingPointError) as error:
                 parser.error(str(error))
             measured = len(work["occupancy"]["measured_cells"])
-            print(f"[Workspace] {measured} measured cells · {work['grid']['edge_m']*1000:g} mm grid · "
+            final = len(work.get("occupancy", {}).get("workspace_cells",
+                                                      work["occupancy"]["measured_cells"]))
+            print(f"[Workspace] {measured} measured cells · {final} final cells · "
+                  f"{work['grid']['edge_m']*1000:g} mm grid · "
                   f"{1000 * config['goal_distance']:g} mm goal · "
                   f"{config['max_control_torque_nm']:g} N·m per motor", flush=True)
             if args.prepare_only:

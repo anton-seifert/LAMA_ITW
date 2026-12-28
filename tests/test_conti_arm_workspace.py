@@ -168,7 +168,7 @@ class ArmWorkspaceTests(unittest.TestCase):
                                         parameters=ROOT / "robots/conti/arm_example.json"))
         with patch("sys.argv", argv), \
              patch.object(run, "get_config", return_value=self.base), \
-             patch.object(arm_workspace, "resolve", return_value=work) as resolve, \
+             patch("robots.conti.workspace_pipeline.resolve", return_value=work) as resolve, \
              patch.object(run, "main") as train, patch.object(run, "smoke") as smoke:
             run.cli()
         config = resolve.call_args.args[0]

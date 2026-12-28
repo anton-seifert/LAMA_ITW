@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Conti · Workspace-Layer</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b1725;color:#eff8ff;font:15px/1.45 system-ui,sans-serif}
+main{max-width:1360px;margin:auto;padding:clamp(14px,3vw,34px)}h1{font-size:clamp(24px,3.8vw,40px);margin:7px 0}
+p,small{color:#b4c6d9}small{display:block}.tag{color:#48e2c2;letter-spacing:2px;font:bold 13px monospace}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 310px;gap:16px}
+section,aside{background:#12253a;border-radius:16px;padding:14px}canvas{width:100%;height:auto;display:block;border-radius:10px;background:#102238}
+button{border:1px solid #41627a;padding:8px 11px;border-radius:8px;color:inherit;background:#18344c;cursor:pointer;font:inherit}
+button[aria-pressed=true],button:hover{border-color:#47e3c2;color:#65f0d7;background:#143f48}
+.tools{display:flex;gap:7px;flex-wrap:wrap;margin:8px 0}label{display:flex;align-items:center;gap:8px;margin:9px 0}
+label b{margin-left:auto;font-variant-numeric:tabular-nums;font-weight:500}.swatch{width:12px;height:12px;border-radius:3px}
+input{width:18px;height:18px}hr{border:0;border-top:1px solid #385169;margin:16px 0}
+#totals{font-weight:650;font-size:18px}#legend{font-size:13px;color:#b4c6d9}.kv{display:grid;grid-template-columns:1fr auto;gap:4px 10px;font-variant-numeric:tabular-nums}
+.kv b{font-weight:500;text-align:right}#notice{min-height:44px}.axis{font-size:14px}
+@media(max-width:850px){.layout{grid-template-columns:1fr}aside{padding:12px 16px}}
+</style>
+<main>
+<div class="tag">CONTI / SWEEP V3.5 · ARTEFAKT-SCHEMA V2</div>
+<h1>Arbeitsraum der Armspitze</h1>
+<p id="meta"></p>
+<div class="layout">
+<section>
+<div class="tools" id="views">
+<button data-view="radial" aria-pressed="true">Höhe × Achsabstand</button>
+<button data-view="signed" aria-pressed="false">Signiertes XZ</button>
+<button data-view="top" aria-pressed="false">Draufsicht XY</button>
+</div>
+<canvas id="map" width="1000" height="680" aria-label="Workspace-Projektion mit festen Millimeterachsen"></canvas>
+<p id="axis" class="axis"></p>
+<small id="notice"></small>
+</section>
+<aside>
+<strong>Belegungsquellen · 3D-Zellen</strong>
+<div id="layers"></div>
+<div class="tools"><button id="all">Alle Layer</button><button id="none">Keine</button></div>
+<hr><div id="totals"></div><small>Projektion zeigt die ausgewählten Zellen in der gewählten Ansicht. Die Summen rechts bleiben absolute 3D-Zellzahlen.</small>
+<hr><strong>Herleitung</strong><div id="provenance" class="kv"></div>
+</aside>
+</div>
+<small>Gemessen, rotiert und Hülle bleiben getrennte Layer. Nur „Finaler Workspace“ ist die gespeicherte deduplizierte Vereinigung aus center-geprüfter Messung und Hülle; deren Zellzentren liegen innerhalb L.</small>
+</main>
+<script>
+const DATA=WORKSPACE_DATA;
+const layerKeys=["measured","rotated","hull","workspace"];
+const labels={measured:"Direkte TCP-Messung",rotated:"Rotationsschätzung (Ringmessung)",hull:"PCHIP-Hüllenschätzung",workspace:"Finaler Workspace"};
+const colors={measured:"#49deca",rotated:"#ffc165",hull:"#ff8198",workspace:"#b29dff"};
+const el=id=>document.getElementById(id), canvas=el("map"), ctx=canvas.getContext("2d");
+const n=DATA.n, L=DATA.length_mm, edge=DATA.edge_mm;
+let view="radial";
+const decoded={};
+function bits(base64,count){const raw=atob(base64),out=new Uint8Array(count);for(let i=0;i<count;i++)out[i]=raw.charCodeAt(i);return out}
+for(const key of layerKeys)for(const name of ["radial","signed","top"])decoded[key+name]=bits(DATA.layers[key][name],DATA.sizes[name]);
+function fmt(x){return Number(x).toLocaleString("de-DE")}
+el("meta").textContent="L = "+fmt(L)+" mm aus qpos_spring bei g=0 · Raster "+fmt(edge)+" mm · Modell "+DATA.model_sha256.slice(0,16)+"… · Workspace "+DATA.workspace_id.slice(0,16)+"…";
+const checks={};
+for(const key of layerKeys){const row=document.createElement("label");row.innerHTML='<input type="checkbox" checked><i class="swatch" style="background:'+colors[key]+'"></i><span>'+labels[key]+'</span><b>'+fmt(DATA.counts[key])+'</b>';el("layers").append(row);checks[key]=row.querySelector("input")}
+function selectedCount(){const mask=layerKeys.reduce((value,key,index)=>value|(checks[key].checked?(1<<index):0),0);return DATA.union_counts[mask]}
+function draw(){
+ ctx.clearRect(0,0,canvas.width,canvas.height);ctx.lineWidth=1;ctx.font="17px system-ui";
+ const margin={l:86,r:30,t:26,b:70},w=canvas.width-margin.l-margin.r,h=canvas.height-margin.t-margin.b;
+ const width=view==="radial"?n:2*n,height=view==="top"?2*n:n;
+ const cellw=w/width,cellh=h/height;
+ ctx.fillStyle="#102238";ctx.fillRect(margin.l,margin.t,w,h);
+ const union=new Uint8Array(width*height);
+ for(const key of layerKeys){if(!checks[key].checked)continue;const source=decoded[key+view];ctx.fillStyle=colors[key];ctx.globalAlpha=key==="workspace"?.24:.68;
+  for(let i=0;i<source.length;i++)if(source[i]){union[i]=1;const x=i%width,y=Math.floor(i/width);ctx.fillRect(margin.l+x*cellw,margin.t+(height-1-y)*cellh,Math.max(1,cellw),Math.max(1,cellh))}
+ }
+ ctx.globalAlpha=1;
+ ctx.strokeStyle="#7791aa";ctx.beginPath();ctx.rect(margin.l,margin.t,w,h);ctx.stroke();
+ const xlo=view==="radial"?0:-L,xhi=L,ylo=view==="top"?-L:0,yhi=L;
+ const xticks=6,yticks=5;ctx.fillStyle="#cfdeeb";ctx.strokeStyle="#36516a";
+ for(let i=0;i<=xticks;i++){const value=xlo+(xhi-xlo)*i/xticks,x=margin.l+w*i/xticks;ctx.beginPath();ctx.moveTo(x,margin.t);ctx.lineTo(x,margin.t+h);ctx.stroke();ctx.fillText(String(Math.round(value)),x-13,margin.t+h+25)}
+ for(let i=0;i<=yticks;i++){const value=ylo+(yhi-ylo)*i/yticks,y=margin.t+h-h*i/yticks;ctx.beginPath();ctx.moveTo(margin.l,y);ctx.lineTo(margin.l+w,y);ctx.stroke();ctx.fillText(String(Math.round(value)),margin.l-55,y+5)}
+ ctx.textAlign="center";ctx.fillText(view==="radial"?"Abstand zur Mittelachse r [mm]":view==="signed"?"Signiertes x [mm]":"x [mm]",margin.l+w/2,canvas.height-14);ctx.textAlign="left";
+ ctx.save();ctx.translate(24,margin.t+h/2);ctx.rotate(-Math.PI/2);ctx.textAlign="center";ctx.fillText(view==="top"?"y [mm]":"Höhe z [mm]",0,0);ctx.restore();
+ el("axis").textContent=view==="radial"?"0° liegt über der Base, 90° auf Base-Höhe. r = hypot(x,y).":"Alle Achsen sind in Millimetern; positive Höhe liegt oberhalb der Base.";
+ el("totals").textContent="Eindeutige ausgewählte 3D-Zellen: "+fmt(selectedCount())+" · sichtbare 2D-Zellen: "+fmt(union.reduce((a,b)=>a+b,0));
+}
+for(const key of layerKeys)checks[key].onchange=draw;
+document.querySelectorAll("[data-view]").forEach(b=>b.onclick=()=>{view=b.dataset.view;document.querySelectorAll("[data-view]").forEach(v=>v.setAttribute("aria-pressed",v===b));draw()});
+el("all").onclick=()=>{for(const key of layerKeys)checks[key].checked=true;draw()};
+el("none").onclick=()=>{for(const key of layerKeys)checks[key].checked=false;draw()};
+const p=DATA.derivation,opts=p.hull_options||{},rows=[
+ ["Verfahren",p.method||"direkte Messung"],["Spuren",(p.source_runs||[]).length],["Hull-Fit",(opts.inner_algorithm||"—")+" / "+(opts.outer_algorithm||"—")],
+ ["Stützstellen",opts.support_count??"—"],["Kurvenabstand",opts.curve_pad_mm===undefined?"—":fmt(opts.curve_pad_mm)+" mm"],
+ ["Länge",fmt(p.length_reference.length_mm)+" mm"],["Rasteridentität",DATA.edge_mm+" mm"]
+];
+for(const [k,v] of rows){const a=document.createElement("span"),b=document.createElement("b");a.textContent=k;b.textContent=v;el("provenance").append(a,b)}
+el("notice").textContent="Die direkte TCP-Schicht ist auf Zellzentren innerhalb L projiziert. Roh gemessene Zellen außerhalb der Mittelpunktgrenze bleiben im Artefakt dokumentiert, erscheinen jedoch nicht als zulässige Workspace-Zellen.";
+draw();
+</script>

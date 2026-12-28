@@ -37,6 +37,20 @@ class WorkspaceValidationTests(unittest.TestCase):
         self.legacy = self.work["_legacy_split"]
         self.split = workspace_validation.from_legacy(self.work, self.legacy)
 
+    def derived_workspace(self):
+        measured = [[x, y, 20] for x in range(-10, 10) for y in range(-10, 10)]
+        hull = [[10, y, 20] for y in range(-2, 2)]
+        physics = workspace.mechanical_signature(self.cfg)
+        source = {"run_id": "v35-test", "name": "burst", "model_sha256": physics["effective_xml_sha256"],
+                  "manifest_sha256": "a" * 64, "trace_sha256": "b" * 64}
+        return workspace_artifact.create(
+            physics=physics, radius_m=.5, edge_m=.01, cells=measured, sample_count=100,
+            starts=self.work["starts"]["poses"], goal_distance_m=self.cfg["goal_distance"],
+            total_cells=10000, growth={}, sweep_version=3, hull_cells=hull,
+            derivation={"method": "test-hull", "source_runs": [source],
+                        "length_reference": {"length_mm": 500,
+                                             "basis": "qpos_spring_zero_gravity"}})
+
     def test_legacy_split_is_preserved_in_a_separate_exact_sidecar(self):
         self.assertNotIn("splits", workspace_artifact.document(self.work))
         self.assertEqual(self.split["method"], "preserved_legacy_v1")
@@ -57,6 +71,35 @@ class WorkspaceValidationTests(unittest.TestCase):
         self.assertEqual(set(cells), {tuple(cell) for cell in work["occupancy"]["measured_cells"]})
         self.assertEqual(first["counts"], {name: len(groups[name]) for name in groups})
         self.assertEqual(first["method"], "connected_quadrant_fields_v1")
+
+    def test_new_validation_split_covers_final_workspace_cells_not_only_direct_measurements(self):
+        work = self.derived_workspace()
+        direct = {tuple(cell) for cell in work["occupancy"]["measured_cells"]}
+        final = {tuple(cell) for cell in workspace_artifact.workspace_cells(work)}
+        self.assertEqual(len(final - direct), 4)
+        first = workspace_validation.create(work, seed=613, holdout_share=.25)
+        second = workspace_validation.create(work, seed=613, holdout_share=.25)
+        self.assertEqual(first, second)
+        split_cells = {tuple(cell) for name in workspace_validation.SPLIT_NAMES
+                       for cell in first["splits"][name]}
+        self.assertEqual(split_cells, final)
+        self.assertTrue(final - direct <= split_cells)
+        self.assertEqual(sum(first["counts"].values()), len(final))
+
+    def test_validation_resolver_uses_workspace_pipeline_and_attaches_final_layer(self):
+        work = self.derived_workspace()
+        config = arm_config(get_config(), self.root / "v35-resolve.xml",
+                            parameters=ROOT / "robots/conti/arm_reference.json")
+        cache = self.root / "v35-cache"
+        with patch("robots.conti.workspace_pipeline.resolve", return_value=work) as resolve, \
+             patch("robots.conti.arm_workspace.resolve", side_effect=AssertionError("old resolver bypassed")):
+            loaded, split = workspace_validation.resolve(config, root=cache, seed=613)
+        resolve.assert_called_once()
+        self.assertEqual(loaded["workspace_id"], work["workspace_id"])
+        self.assertEqual(set(map(tuple, config["training_voxels"])),
+                         set(map(tuple, split["splits"]["train"])))
+        self.assertEqual(sum(split["counts"].values()), len(workspace_artifact.workspace_cells(work)))
+        self.assertTrue(list((cache / "splits").glob("*.json")))
 
     def test_loader_rejects_wrong_workspace_raster_overlap_and_bad_checksum(self):
         split = copy.deepcopy(self.split)

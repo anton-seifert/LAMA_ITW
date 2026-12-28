@@ -10,7 +10,13 @@ In der aktiven Projektumgebung direkt eingeben. Im neuen Terminal genügt
 | `model` | Modell wählen und ohne Policy im MuJoCo-Viewer öffnen. `model -l` zeigt nur die Liste |
 | `model 1` | Parametrischer Versuchsarm wie bei `train --arm` |
 | `model robots/conti/arm_example.json` | Modell aus einer Arm-Parameterdatei öffnen |
-| `sweep` · `sweep full45 05` · `sweep arc 05` | [Motor 1, Diagonale oder Azimut-Drehung](#arbeitsraum-und-sweeps) im Viewer |
+| `sweep` | V3.5-Workspace laden oder sieben Spuren auf dem 0,2-N·m-Modell messen |
+| `sweep --force` | V3.5-Rohmessungen vollständig neu aufnehmen |
+| `sweep --edge-mm 5` | Bestehende Rohmessungen ohne Neusimulation feiner rastern; ohne Raw-Cache zuerst messen |
+| `sweep --map` | Letzte interaktive Workspace-Karte öffnen |
+| `sweep --view` | Standardspur `slow_shared` im nativen MuJoCo-Viewer abspielen |
+| `sweep --view --trace slow_shared --speed 05` | Gespeicherte V3.5-Spur mit 0,5×-Tempo abspielen |
+| `sweep full45 05 --folder logs/conti/arm-v2` | Ältere V2-Aufnahme weiterhin im MuJoCo-Viewer abspielen |
 | `model 2` | Modell und Motorgrenzen aus der lokalen Config |
 | `model run` | Gespeichertes Modell des mit `rr` gewählten Runs |
 | `model datei.xml` | Eigene XML mit den darin gespeicherten Motorgrenzen öffnen |
@@ -27,11 +33,12 @@ In der aktiven Projektumgebung direkt eingeben. Im neuen Terminal genügt
 | `python -m robots.conti.run --arm [JSON] --prepare-only` | Arbeitsraum und 20 Startposen erzeugen oder laden, ohne PPO oder W&B |
 | `python -m robots.conti.run --arm --workspace PATH --prepare-only` | Ein genaues Workspace-Artefakt laden und auf Modellkompatibilität prüfen |
 | `python -m robots.conti.run --arm --reuse [PATH] --prepare-only` | Workspace-Artefakt explizit übernehmen und Provenienz bewahren |
-| `python -m robots.conti.run --arm --resweep --prepare-only` | Sweep trotz Cache neu aufnehmen und Workspace-Artefakt speichern |
-| `train --arm [JSON]` | Gemessenen Arbeitsraum laden und voxelbasiert mit disjunktem Split trainieren |
-| `train --arm --workspace PATH` | Exaktes Workspace-Artefakt plus separaten Split-Sidecar laden und voxelbasiert trainieren |
-| `train --arm --pilot` | Kurzer Arm-Lauf mit Validation und ohne Abschlusstest |
-| `train --arm --smoke` | Kurzer PPO-Pipelinecheck ohne W&B oder Abschlusstest |
+| `python -m robots.conti.run --arm --resweep --prepare-only` | V3.5-Rohmessungen neu aufnehmen und splitfreien Workspace speichern |
+| `train --arm` | V3.5-Workspace auflösen, separaten Split erzeugen oder laden und voxelbasiert trainieren |
+| `train --arm robots/conti/arm_example.json` | Parameterdatei verwenden, dann Workspace und disjunkten Split auflösen |
+| `train --arm --workspace PATH` | Exaktes Workspace-Artefakt plus getrennten Split-Sidecar laden oder erzeugen |
+| `train --arm --pilot` | Kurzer voxelbasierter Arm-Lauf mit Validation, ohne Abschlusstest |
+| `train --arm --smoke` | Kurzer voxelbasierter PPO-Pipelinecheck ohne W&B oder Abschlusstest |
 
 **Modell auswählen** · Die ersten beiden Nummern bleiben fest. Danach folgen
 Runs mit Checkpoint (neueste zuerst) und generierte XMLs aus `assets/`.
@@ -440,9 +447,9 @@ standardmäßig vier.
 Beim Training lädt Validation das konkrete `workspace.json` und erzeugt oder
 lädt separat unter `logs/conti/workspaces/splits/` einen versionierten Sidecar;
 im Checkpoint liegt er als `workspace_splits.json`. Der Sidecar enthält nur
-die disjunkte Zuordnung der gemessenen Zellindizes zu `train`, `fixed`,
+die disjunkte Zuordnung der finalen `workspace_cells` zu `train`, `fixed`,
 `random`, `extended` und `test`, referenziert die exakte `workspace_id` und
-hat eine eigene SHA-256-ID. Raster, Modell und Zellvereinigung werden vor dem
+hat eine eigene SHA-256-ID. Raster, Modell und finale Zellvereinigung werden vor dem
 Training geprüft. `--holdout` ändert den insgesamt reservierten Anteil;
 `--region-size` setzt eine feste Feldgröße je Quadrant, `--workspace-seed`
 die Split-Seed. Mit `--workspace PATH` liest Validation dieses Artefakt,
@@ -463,32 +470,54 @@ dem gewählten Modul.
 
 ## Arbeitsraum und Sweeps
 
-Die Arbeitsraumkarte wird anhand von Physik, Armlänge, Zielradius und Raster
-geprüft. Ein exakter Cache-Treffer wird wiederverwendet. Bei anderer
-Gridgröße nutzt der Resolver passende Rohmessungen erneut. Ohne passende Karte
-oder Rohmessung misst er 72 Sweep-Fälle und 20 Startposen, standardmäßig mit
-vier Workern. `workspace_v2.json` ist die gebündelte 10-mN·m-Karte ohne
-Rohspuren. Für einen Sweep-Viewer dazu erst eine Aufnahme mit `--resweep`
-erstellen. Neue Karten verweisen in `recording.txt` auf den Rohordner unter
-`logs/conti/workspaces/recordings`. Ältere Karten können ihre Rohdateien direkt
-neben `workspace.json` haben.
+`sweep` löst einen modell- und rastergebundenen Workspace auf. Bei einem
+frischen Cache misst es mit dem geladenen Armmodell sieben Rohspuren neu:
+vier V3.1-Dreiecke (slow/fast × shared/independent) und drei reproduzierbare
+V3.4 Random-Bursts mit Seeds 20261231–20261233. Standardprofil ist der
+fünfmodulige Arm mit 0,2 N·m je Motor. Die Messung läuft standardmäßig mit
+einem separaten MuJoCo-Worker bei nice +15, BLAS=1 und RAM-Wartegrenze 1,5 GB.
+Zwanzig passende Startposen werden geladen oder separat gemessen.
+
+Der versionierte Raw-Cache unter `logs/conti/workspaces/raw-v3.5/` wird anhand
+des effektiven XML-Hashes geprüft. `sweep --force` nimmt alle sieben Spuren
+neu auf und setzt den Raw-Cache-Verweis erst nach Abschluss. `--edge-mm`
+wertet denselben Raw-Cache mit einem anderen Raster erneut aus, ohne die
+Physik zu simulieren. Für gleichbleibende Physik bleibt der Raw-Cache über
+Aufrufe erhalten. Die Workspace-Datei enthält vier benannte Layer:
+`measured_cells`, `rotated_cells`, `hull_cells` und
+`workspace_cells`. Die direkte Messung bleibt getrennt; die finale
+Trainingsbelegung ist die deduplizierte Vereinigung aus center-geprüfter
+Messung und Hülle. Rotierte und Hüllenzellen sind als Schätzungen markiert.
+Die Hülle nutzt `r=hypot(x,y)`, 1°-Polar-Bins, PCHIP innen und adaptiven
+PCHIP außen mit vier zusätzlichen Stützstellen, 9 mm Pad und
+`qpos_spring`-Länge bei g=0. Leere Polar-Bins bleiben leer. Zellzentren der
+Schätzung und des finalen Workspace bleiben innerhalb L. Der Workspace
+enthält keine Split-Zuordnung und ändert keine Trainingsziele.
+
+Die interaktive Karte zeigt Höhe gegen Achsabstand, signiertes XZ und
+Draufsicht XY auf festen Millimeterachsen. Ihre Layer-Schalter bewahren die
+gemessene, rotierte, geschätzte und finale Belegung getrennt. V2-Aufnahmen wie
+`full45` und `arc` bleiben als native MuJoCo-Replays verfügbar.
 
 ```bash
+sweep
+sweep --force
+sweep --edge-mm 5
+sweep --map
+sweep --view --trace slow_shared --speed 05
+sweep full45 05 --folder logs/conti/arm-v2
 python -m robots.conti.run --arm --prepare-only
-python -m robots.conti.run --arm --edge-mm 8 --sweep-workers 4 --prepare-only
 python -m robots.conti.run --arm --resweep --prepare-only
-python -m robots.conti.sweep_view full45 05
-python -m robots.conti.sweep_view full45 05 --folder logs/conti/workspaces/MEASUREMENT
-python -m robots.conti.sweep_video --folder PFAD --out PFAD --speed 0.5
 ```
 
-Ohne Argument spielt `sweep` den zuletzt gemessenen Arbeitsraum ab. Eine
-`--folder`-Angabe wählt einen konkreten Workspace oder Aufnahmeordner. Die
-Aufnahmen enthalten unter anderem `angle45`, `arc`, `edge0` und `full45`;
-90° beim Rotationsvergleich ist der Azimut, nicht der Modul-Biegewinkel.
-`sweep_video` exportiert synchronisierte Geometrie, TCP-Bahn und vier
-Motorbefehle. Eine Karte ohne dazugehörige Aufnahme reicht für einen Sweep
-nicht aus.
+Der explizite Viewer-Pfad akzeptiert weiterhin `sweep full45 05`,
+`sweep arc 05` und `--folder`. `--workers` bei `sweep` sowie
+`--sweep-workers` bei `train --arm --prepare-only` steuern die Zahl der
+separaten Messworker; Standard ist 1. `--workspace PATH` verlangt ein
+passendes Artefakt. `--reuse PATH` bewahrt Übertragungs-Provenienz. Das
+gebündelte `workspace_v2.json` bleibt ein historischer 10-mN·m-Vergleich,
+kein Ersatz für die 0,2-N·m-Rohmessungen. Messwerte und Reproduktion stehen
+im [V3.5-Experimentbericht](../../docs/experiments/conti-workspace-v35.md).
 
 Sweep V3 vergleicht den dichten 0–45°-Referenzsektor, unabhängige Richtungen
 außerhalb des Sektors und dynamische Mix4-Lastwechsel mit Rotations- und

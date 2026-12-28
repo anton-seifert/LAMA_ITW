@@ -5,12 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+
+import numpy as np
 from pathlib import Path
 from typing import Any
 
 
 SCHEMA = "lama-itw.conti.workspace"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 _EPHEMERAL_KEYS = {"_legacy_split", "_legacy_workspace_sha256"}
 
 
@@ -52,9 +54,18 @@ def create(*, physics: dict[str, Any], radius_m: float, edge_m: float,
            transfer: dict[str, Any] | None = None,
            measured_under_model_sha256: str | None = None,
            lower_cells: list[list[int]] | None = None,
-           legacy_split_source: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Seal measured occupancy and its identity without any target assignments."""
+           legacy_split_source: dict[str, Any] | None = None,
+           rotated_cells: list[list[int]] | None = None,
+           hull_cells: list[list[int]] | None = None,
+           folded_rz_cells: list[list[int]] | None = None,
+           signed_xz_cells: list[list[int]] | None = None,
+           derivation: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Seal direct and separately identified estimated layers without split data."""
     cells = sorted([list(cell) for cell in cells])
+    rotated_cells = sorted([list(cell) for cell in (rotated_cells or [])])
+    hull_cells = sorted([list(cell) for cell in (hull_cells or [])])
+    length_limited = [cell for cell in cells if _center_inside(cell, float(edge_m), float(radius_m))]
+    workspace_cells = sorted({tuple(cell) for cell in length_limited} | {tuple(cell) for cell in hull_cells})
     model_sha = physics.get("effective_xml_sha256")
     if not isinstance(model_sha, str) or not model_sha:
         raise ValueError("Workspace physics must include the effective XML checksum.")
@@ -78,6 +89,9 @@ def create(*, physics: dict[str, Any], radius_m: float, edge_m: float,
         },
         "occupancy": {
             "measured_cells": cells,
+            "rotated_cells": rotated_cells,
+            "hull_cells": hull_cells,
+            "workspace_cells": [list(cell) for cell in workspace_cells],
             "estimated_cells": [],
             "provenance": {
                 "kind": provenance_kind,
@@ -86,9 +100,9 @@ def create(*, physics: dict[str, Any], radius_m: float, edge_m: float,
                            else "occupied cells preserved from a legacy measured workspace"
                            if provenance_kind == "legacy_measured_grid"
                            else "measured cells explicitly transferred from a source workspace"),
-                "estimated": False,
-                "rotated": False,
-                "hull_filled": False,
+                "estimated": bool(rotated_cells or hull_cells),
+                "rotated": bool(rotated_cells),
+                "hull_filled": bool(hull_cells),
                 "sampling_basis": "direct_tcp_occupancy",
                 "sweep_version": int(sweep_version),
                 "sample_count_inside_sphere": int(sample_count),
@@ -96,6 +110,12 @@ def create(*, physics: dict[str, Any], radius_m: float, edge_m: float,
                 "measured_under_model_sha256": measured_under_model_sha256 or model_sha,
                 "transfer": transfer,
                 "legacy_split_source": legacy_split_source,
+                "layer_derivation": derivation or {
+                    "method": "direct-only",
+                    "source_runs": [],
+                    "length_reference": {"length_mm": round(float(radius_m) * 1000, 6),
+                                         "basis": "model_length_only"},
+                },
             },
         },
         "starts": {"provenance": {"kind": "measured_settled_poses", "seed": 1111},
@@ -103,8 +123,13 @@ def create(*, physics: dict[str, Any], radius_m: float, edge_m: float,
         "quality": {
             "geometric_cell_count": int(total_cells),
             "measured_cell_count": len(cells),
+            "rotated_cell_count": len(rotated_cells),
+            "hull_cell_count": len(hull_cells),
+            "workspace_cell_count": len(workspace_cells),
         },
-        "diagnostics": {"lower_measured_cells": sorted([list(cell) for cell in (lower_cells or [])])},
+        "diagnostics": {"lower_measured_cells": sorted([list(cell) for cell in (lower_cells or [])]),
+                        "folded_rz_cells": sorted([list(cell) for cell in (folded_rz_cells or [])]),
+                        "signed_xz_cells": sorted([list(cell) for cell in (signed_xz_cells or [])])},
     }
     validate(body, require_id=False)
     body["workspace_id"] = _sha256(canonical_bytes(body))
@@ -115,8 +140,10 @@ def validate(document: dict[str, Any], *, require_id: bool = True) -> dict[str, 
     """Reject malformed, estimated, incompatible, or split-contaminated documents."""
     if not isinstance(document, dict) or document.get("schema") != SCHEMA:
         raise ValueError("Unsupported workspace artifact schema.")
-    if type(document.get("schema_version")) is not int or document["schema_version"] != SCHEMA_VERSION:
+    if type(document.get("schema_version")) is not int or document["schema_version"] not in (1, SCHEMA_VERSION):
         raise ValueError("Unsupported workspace artifact version.")
+    if require_id and document.get("workspace_id") != _sha256(canonical_bytes(document)):
+        raise ValueError("Workspace artifact checksum mismatch.")
     if "splits" in document or "training_voxels" in document:
         raise ValueError("Workspace artifacts must not contain validation splits or training cells.")
     model, grid, occupancy, starts = (document.get(key) for key in ("model", "grid", "occupancy", "starts"))
@@ -149,13 +176,62 @@ def validate(document: dict[str, Any], *, require_id: bool = True) -> dict[str, 
     if occupancy.get("estimated_cells") != []:
         raise ValueError("Estimated cells cannot be placed in a measured workspace artifact.")
     provenance = occupancy.get("provenance")
-    if (not isinstance(provenance, dict) or provenance.get("estimated") is not False
-            or provenance.get("rotated") is not False
+    if (not isinstance(provenance, dict)
             or provenance.get("kind") not in ("measured_tcp_sweeps", "legacy_measured_grid", "explicit_transfer")):
         raise ValueError("Workspace occupancy provenance must identify measured, non-rotated data.")
-    if (provenance.get("sampling_basis") != "direct_tcp_occupancy"
-            or provenance.get("hull_filled") is not False):
-        raise ValueError("Workspace occupancy must identify direct TCP measurements without hull filling.")
+    if provenance.get("sampling_basis") != "direct_tcp_occupancy":
+        raise ValueError("Workspace occupancy must identify direct TCP measurements as its measured layer.")
+    version = document["schema_version"]
+    if version == 1:
+        if (provenance.get("estimated") is not False or provenance.get("rotated") is not False
+                or provenance.get("hull_filled") is not False):
+            raise ValueError("Version 1 workspace artifacts may contain only direct TCP measurements.")
+    else:
+        rotated = occupancy.get("rotated_cells")
+        hull = occupancy.get("hull_cells")
+        final = occupancy.get("workspace_cells")
+        _validate_cells(rotated, float(edge), float(radius), origin)
+        _validate_cells(hull, float(edge), float(radius), origin)
+        _validate_cells(final, float(edge), float(radius), origin)
+        if (provenance.get("estimated") is not bool(rotated or hull)
+                or provenance.get("rotated") is not bool(rotated)
+                or provenance.get("hull_filled") is not bool(hull)):
+            raise ValueError("Workspace derived-layer provenance does not match its saved cell fields.")
+        if any(not _center_inside(cell, float(edge), float(radius)) for cell in [*rotated, *hull, *final]):
+            raise ValueError("Rotated, hull, and final workspace cell centers must remain within the arm length.")
+        expected_workspace = sorted(
+            {tuple(cell) for cell in cells if _center_inside(cell, float(edge), float(radius))}
+            | {tuple(cell) for cell in hull})
+        if final != [list(cell) for cell in expected_workspace]:
+            raise ValueError("Final workspace cells must be the deduplicated center-limited measured and hull union.")
+        if (document.get("quality", {}).get("rotated_cell_count") != len(rotated)
+                or document.get("quality", {}).get("hull_cell_count") != len(hull)
+                or document.get("quality", {}).get("workspace_cell_count") != len(final)):
+            raise ValueError("Workspace derived-layer counts do not match their cells.")
+        derivation = provenance.get("layer_derivation")
+        if not isinstance(derivation, dict) or not isinstance(derivation.get("method"), str):
+            raise ValueError("Workspace derived layers must record their generation method.")
+        source_runs = derivation.get("source_runs")
+        if not isinstance(source_runs, list) or ((rotated or hull) and not source_runs):
+            raise ValueError("Workspace derived layers require their source-run records.")
+        names = []
+        for source in source_runs:
+            if (not isinstance(source, dict) or source.get("model_sha256") != model.get("model_sha256")
+                    or not isinstance(source.get("run_id"), str) or not source.get("run_id")
+                    or not isinstance(source.get("name"), str) or not source.get("name")
+                    or not isinstance(source.get("manifest_sha256"), str)
+                    or len(source["manifest_sha256"]) != 64
+                    or not isinstance(source.get("trace_sha256"), str)
+                    or len(source["trace_sha256"]) != 64):
+                raise ValueError("Workspace source-run provenance is incomplete or uses another model.")
+            names.append((source["run_id"], source["name"]))
+        if len(names) != len(set(names)):
+            raise ValueError("Workspace source-run provenance contains duplicate trace identities.")
+        if bool(hull):
+            length = derivation.get("length_reference")
+            if (not isinstance(length, dict) or length.get("basis") != "qpos_spring_zero_gravity"
+                    or not np.isclose(float(length.get("length_mm", math.nan)), radius * 1000, atol=1e-5)):
+                raise ValueError("Hull cells require the zero-gravity qpos_spring length reference.")
     measured_under = provenance.get("measured_under_model_sha256")
     transfer = provenance.get("transfer")
     if provenance["kind"] == "explicit_transfer":
@@ -207,10 +283,33 @@ def validate(document: dict[str, Any], *, require_id: bool = True) -> dict[str, 
             raise ValueError(f"Lower diagnostic cell {cell} does not intersect the arm-length sphere.")
     if [tuple(cell) for cell in lower] != sorted({tuple(cell) for cell in lower}):
         raise ValueError("Lower diagnostic cells must be unique and lexicographically sorted.")
-    expected = _sha256(canonical_bytes(document))
-    if require_id and document.get("workspace_id") != expected:
-        raise ValueError("Workspace artifact checksum mismatch.")
+    if version >= 2:
+        n = int(math.ceil(radius / edge))
+        for name, pairs, xspan in (("folded_rz_cells", diagnostics.get("folded_rz_cells"), n),
+                                   ("signed_xz_cells", diagnostics.get("signed_xz_cells"), 2 * n)):
+            if (not isinstance(pairs, list)
+                    or any(not _cell_pair(pair) for pair in pairs)
+                    or [tuple(pair) for pair in pairs] != sorted({tuple(pair) for pair in pairs})):
+                raise ValueError(f"Workspace {name} must be unique, sorted integer pairs.")
+            for xbin, zbin in pairs:
+                if not 0 <= zbin < n or not (0 <= xbin < xspan if name == "folded_rz_cells"
+                                               else -n <= xbin < n):
+                    raise ValueError(f"Workspace {name} contains a cell outside its raster.")
     return document
+
+
+def _cell_pair(value: Any) -> bool:
+    return isinstance(value, list) and len(value) == 2 and all(type(axis) is int for axis in value)
+
+
+def _center_inside(cell: list[int] | tuple[int, int, int], edge_m: float, radius_m: float) -> bool:
+    return sum(((axis + 0.5) * edge_m) ** 2 for axis in cell) <= radius_m ** 2 + 1e-12
+
+
+def workspace_cells(work: dict[str, Any]) -> list[list[int]]:
+    """Return final center-limited cells, falling back to v1 direct occupancy."""
+    occupancy = work["occupancy"]
+    return occupancy.get("workspace_cells", occupancy["measured_cells"])
 
 
 def from_legacy(document: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -286,4 +385,10 @@ def document(workspace: dict[str, Any]) -> dict[str, Any]:
 
 
 def write(path: Path, workspace: dict[str, Any]) -> None:
-    Path(path).write_text(json.dumps(document(workspace), indent=2, allow_nan=False) + "\n")
+    body = document(workspace)
+    with Path(path).open("w") as stream:
+        if body["schema_version"] >= 2:
+            json.dump(body, stream, separators=(",", ":"), allow_nan=False)
+        else:
+            json.dump(body, stream, indent=2, allow_nan=False)
+        stream.write("\n")

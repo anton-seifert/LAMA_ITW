@@ -167,6 +167,14 @@ def _split_body(work, splits, *, seed, holdout_share, region_sizes, method, sour
     }
 
 
+def _split_cells(work):
+    """Use the final workspace for new splits, retaining embedded legacy assignments."""
+    provenance = work["occupancy"]["provenance"]
+    if work.get("_legacy_split") is not None or provenance.get("legacy_split_source") is not None:
+        return work["occupancy"]["measured_cells"]
+    return workspace_artifact.workspace_cells(work)
+
+
 def _seal(body):
     document = dict(body)
     document["split_id"] = _sha256(canonical_bytes(document))
@@ -176,7 +184,7 @@ def _seal(body):
 def create(work, *, seed=613, holdout_share=.25, region_size=None):
     """Create a deterministic split sidecar over an exact workspace artifact."""
     validate_workspace(workspace_document(work))
-    cells = work["occupancy"]["measured_cells"]
+    cells = _split_cells(work)
     if region_size is None:
         splits, sizes = proportional_partition(cells, seed, holdout_share)
         share = 1 - len(splits["train"]) / len(cells)
@@ -198,7 +206,7 @@ def from_legacy(work, legacy):
     splits = {key: legacy["splits"].get(key) for key in SPLIT_NAMES}
     body = _split_body(
         work, splits, seed=legacy.get("seed", 613),
-        holdout_share=1 - len(splits["train"]) / len(work["occupancy"]["measured_cells"]),
+        holdout_share=1 - len(splits["train"]) / len(_split_cells(work)),
         region_sizes=[legacy["region_size"]] if legacy.get("region_size") else [],
         method=f"preserved_legacy_v{legacy.get('version')}",
         source=legacy.get("workspace_sha256"),
@@ -242,9 +250,9 @@ def validate(document, work):
             raise ValueError(f"Workspace split {name!r} count does not match its cells.")
     if len(flattened) != len(set(flattened)):
         raise ValueError("Workspace split groups overlap.")
-    measured = {tuple(cell) for cell in work["occupancy"]["measured_cells"]}
-    if set(flattened) != measured:
-        raise ValueError("Workspace split groups must partition every measured cell exactly once.")
+    universe = {tuple(cell) for cell in _split_cells(work)}
+    if set(flattened) != universe:
+        raise ValueError("Workspace split groups must partition every eligible workspace cell exactly once.")
     if len(splits["fixed"]) < 20:
         raise ValueError("Workspace fixed validation split needs at least 20 cells.")
     if type(document.get("seed")) is not int or document["seed"] < 0:
@@ -361,9 +369,11 @@ def resolve(config, *, exact=None, reuse=None, resweep=False, edge_mm=None,
             holdout_share=.25, seed=613, region_size=None, split_options_explicit=False,
             holdout_explicit=False, seed_explicit=False, workers=4, root=None):
     """Load/measure once through Workspace, then persist a separate split sidecar."""
+    from robots.conti import workspace_pipeline
+
     root = project_path(root or arm_workspace.CACHE)
-    work = arm_workspace.resolve(config, exact=exact, reuse=reuse, resweep=resweep,
-                                 edge_mm=edge_mm, workers=workers, root=root)
+    work = workspace_pipeline.resolve(config, exact=exact, reuse=reuse, resweep=resweep,
+                                      edge_mm=edge_mm, workers=workers, root=root)
     legacy = work.get("_legacy_split")
     sidecar = _sidecar_path(root, work, seed=seed, holdout_share=holdout_share,
                             region_size=region_size)
