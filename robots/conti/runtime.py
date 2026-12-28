@@ -40,8 +40,12 @@ def make_envs(config, count=1, *, training=False, seed=None, vector_class=DummyV
     if not training and "validation_targets_m" in config:
         config = dict(config, training_targets_m=config["validation_targets_m"],
                       validation_stride=count)
+    env_class = RobotWorldEnv
+    if training and "randomization" in config:
+        from robots.conti.randomization import RandomizedTrainingEnv
+        env_class = RandomizedTrainingEnv
     vec = make_vec_env(
-        RobotWorldEnv, n_envs=count, seed=seed, vec_env_cls=vector_class,
+        env_class, n_envs=count, seed=seed, vec_env_cls=vector_class,
         env_kwargs={"config": config, "render_mode": render_mode},
         monitor_dir=monitor_dir, monitor_kwargs={"info_keywords": metrics},
     )

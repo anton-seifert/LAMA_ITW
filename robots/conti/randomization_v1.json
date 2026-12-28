@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "mass_scale": [0.97, 1.03],
+  "bending_scale": [0.97, 1.03],
+  "axial_scale": [0.97, 1.03],
+  "motor_gain": [0.95, 1.0],
+  "payload_kg": [0, 0],
+  "encoder_std_rad": 0.001,
+  "velocity_std_rad_s": 0.005,
+  "accel_std_m_s2": 0.02,
+  "gyro_std_rad_s": 0.002,
+  "accel_bias_m_s2": 0.03,
+  "gyro_bias_rad_s": 0.003
+}

@@ -61,17 +61,25 @@ def cli():
     parser.add_argument("--imu-boundary", type=int, choices=range(1, 5),
                         help="Use a second IMU after this module with --arm.")
     mode.add_argument("--pilot", action="store_true", help="Short local --arm PPO run with validation.")
+    from robots.conti.randomization import DEFAULT, load_spec
+    parser.add_argument("--randomize", nargs="?", const=DEFAULT, type=Path, metavar="JSON",
+                        help="Randomize training dynamics and observations only (default: v1).")
     args = parser.parse_args()
     if not args.arm and (args.imu_boundary is not None or args.pilot):
         parser.error("--imu-boundary and --pilot require --arm")
     if args.smoke or args.pilot:
         os.environ["WANDB_MODE"] = "disabled"
+    from robots.conti.config_baseline import get_config as baseline
+    base = baseline() if args.smoke or args.pilot else get_config()
+    if args.randomize:
+        try:
+            base["randomization"] = load_spec(args.randomize)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+        base["timestamp"] += "-dr"
     if args.arm:
         from robots.conti.arm import add_targets, arm_config, pilot_config
-        from robots.conti.config_baseline import get_config as baseline
-
         with TemporaryDirectory() as tmp:
-            base = baseline() if args.smoke or args.pilot else get_config()
             config = arm_config(base, Path(tmp) / "arm.xml", imu_boundary=args.imu_boundary)
             print("Upright trial, 0.010 Nm per motor. Measuring separate training and validation goals.",
                   flush=True)
@@ -85,8 +93,8 @@ def cli():
             main(config, evaluate=args.cases is not None, cases_path=args.cases)
             return
     if args.smoke:
-        return smoke()
-    main(evaluate=not args.skip_test, cases_path=args.cases)
+        return smoke(base)
+    main(base, evaluate=not args.skip_test, cases_path=args.cases)
 
 
 if __name__ == "__main__":

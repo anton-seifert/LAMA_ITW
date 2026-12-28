@@ -45,6 +45,9 @@ def _make_envs(config, count, *, training):
     """Build monitored vector environments with the appropriate normalization."""
     phase = "train" if training else "check"
     metrics = TRAIN_METRICS if training else EVAL_METRICS
+    if training and "randomization" in config:
+        from robots.conti.randomization import METRICS
+        metrics += METRICS
     if config.get("arm_profile"):
         metrics += ("peak_compression_mm", "peak_bend_deg", "min_tcp_height_m")
         if training:
@@ -79,6 +82,10 @@ def _evaluation_callback(eval_env, config, checkpoint_dir, run):
 def train(config=None, *, final_evaluation=None):
     """Run optional held-out evaluation on the saved pair before finishing W&B."""
     config = get_config() if config is None else deepcopy(config)
+    if "randomization" in config:
+        from robots.conti.randomization import RandomizedTrainingEnv
+        with RandomizedTrainingEnv(config) as probe:
+            probe.reset(seed=config.get("seed", 42))
     config.setdefault("output_root", "logs/conti")
     config.setdefault("robot", "conti")
     config["checkpoint_checksums"] = True
