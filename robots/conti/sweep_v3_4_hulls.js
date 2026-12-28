@@ -531,4 +531,3 @@ function setupHullControls(){
     const el=document.getElementById(id);el.addEventListener(id==='fixTop'||id==='fixBottom'?'change':'input',render);
   }
 }
-
