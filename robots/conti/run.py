@@ -114,7 +114,8 @@ def cli():
                 pilot_config(config)
                 config.update(extended_cases=6)
             print(f"[Training] Eval every {config['eval_freq']} vector steps · "
-                  f"{config['n_eval_episodes']//2} fixed + {config['n_eval_episodes']//2} rotating", flush=True)
+                  f"{config['n_eval_episodes']//2} fixed + {config['n_eval_episodes']//2} rotating · "
+                  f"top 3 × {config.get('extended_cases', 100)}", flush=True)
             main(config, evaluate=not (args.skip_test or args.pilot), cases_path=args.cases, workspace=work)
             return
     if args.smoke:

@@ -157,9 +157,12 @@ def train(config=None, *, final_evaluation=None, workspace=None):
 
         eval_env = _make_envs(config, config.get("n_check_envs", 5), training=False)
         train_env = _make_envs(config, n_train_envs, training=True)
-        # Workspace prepares measured targets here; success-first checkpoint ranking
-        # is added by the stacked Validation branch.
-        callbacks = [_evaluation_callback(eval_env, config, checkpoint_dir, run)]
+        if workspace is not None:
+            from robots.conti.selection import VoxelValidation
+
+            callbacks = [VoxelValidation(eval_env, config, workspace, checkpoint_dir, run)]
+        else:
+            callbacks = [_evaluation_callback(eval_env, config, checkpoint_dir, run)]
         if not run.disabled:
             callbacks.append(WandbCallback(model_save_path=None, model_save_freq=0))
         model = ALGO_MAP[algo](
@@ -189,6 +192,7 @@ def train(config=None, *, final_evaluation=None, workspace=None):
         if not run.disabled:
             if workspace is not None:
                 run.save(str(checkpoint_dir / "test_cases.json"), base_path=str(checkpoint_dir))
+                run.save(str(tracking_dir / "validation/selection.json"), base_path=str(tracking_dir))
             for filename in ("best_model.zip", "vec_normalize.pkl", "robot.xml", "manifest.json"):
                 run.save(str(checkpoint_dir / filename), base_path=str(checkpoint_dir))
             checksums = json.loads((checkpoint_dir / "checksums.json").read_text())

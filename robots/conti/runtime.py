@@ -129,10 +129,12 @@ def episode(model, env, case=None, *, include_reset=False):
     raw = env.venv.envs[0]
     obs, initial = raw.reset(seed=case["seed"] if case is not None else None, options=case)
     if include_reset:
+        robot = raw.unwrapped
         yield 0.0, {
             "steps_passed": 0, "distance": initial["best_distance"],
             "motor_torque_nm": initial["start_torque"],
             "delta_torque_nm": np.zeros_like(initial["start_torque"]),
+            "module_angles_deg": robot.bending.measure(robot.data)[0],
         }
     while True:
         normalized = env.normalize_obs(obs)

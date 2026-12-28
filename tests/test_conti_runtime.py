@@ -14,7 +14,7 @@ import numpy as np
 from robots.conti.config_baseline import get_config
 from robots.conti.env import ResetError, RobotWorldEnv
 from robots.conti.runtime import episode, make_envs, snapshot_xml
-from robots.conti.testing import evaluate_case, passed, select_cases, summarize
+from robots.conti.testing import bending_counts, evaluate_case, passed, select_cases, summarize
 from shared.viewer import prefer_x11, require_display
 
 
@@ -205,6 +205,25 @@ class ContiRuntimeTests(unittest.TestCase):
                                np.linalg.norm(frames[0]["tcp"] - case["start_tcp_m"]))
         expected = np.max([f["module_angles_deg"] for f in frames], axis=0)
         np.testing.assert_array_equal([row[f"peak_module_{i}_deg"] for i in range(1, 7)], expected)
+
+    def test_bending_at_reset_is_separate_from_crossing_during_control(self):
+        config = dict(get_config(), arm_profile="test", max_steps=1, bending_limit_deg=45.)
+        step = dict(steps_passed=1, distance=.2, motor_torque_nm=np.zeros(4), delta_torque_nm=np.zeros(4),
+                    module_angles_deg=np.array([46., 0.]), floor_crash=False, reached_target=False,
+                    energy=0., is_success=False, settling_time_s=.4, tcp=np.array([0., .1, .2]),
+                    truncated_distance=False, **{"TimeLimit.truncated": True})
+        rows = []
+        for angle in (50., 45., 20.):
+            reset = dict(steps_passed=0, module_angles_deg=np.array([angle, 0.]))
+            with patch("robots.conti.testing.episode", return_value=[(0., reset), (2., step)]):
+                row = evaluate_case(None, None, CASE, config)
+            self.assertEqual(row["return"], 2.)
+            self.assertEqual(row["reset_max_bend_deg"], angle)
+            self.assertEqual(row["over_limit_at_reset"], angle > 45.)
+            self.assertEqual(row["crossed_limit_from_within"], angle <= 45.)
+            rows.append(row)
+        self.assertEqual(bending_counts([*rows, {"reset_failure": "timeout"}]),
+                         dict(measured_episodes=3, over_limit_at_reset=1, crossed_limit_from_within=2))
 
     def test_sampling_groups_separate_geometry_from_minimum_distance(self):
         cases = [
