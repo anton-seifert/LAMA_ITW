@@ -110,6 +110,9 @@ class WorkspaceArtifactTests(unittest.TestCase):
         self.assertNotIn("splits", workspace_artifact.document(loaded))
         self.assertEqual(loaded["_legacy_split"]["splits"], old_raw["splits"])
         self.assertEqual(self.cfg["workspace_sha256"], loaded["_legacy_workspace_sha256"])
+        legacy_source = loaded["occupancy"]["provenance"]["legacy_split_source"]
+        self.assertEqual(legacy_source["version"], old_raw["version"])
+        self.assertEqual(legacy_source["workspace_sha256"], loaded["_legacy_workspace_sha256"])
         self.assertNotIn("training_voxels", self.cfg)
         bad = dict(self.cfg, max_control_torque_nm=.02)
         with self.assertRaisesRegex(ValueError, "physics"):
@@ -140,6 +143,19 @@ class WorkspaceArtifactTests(unittest.TestCase):
             run.cli()
         train.assert_not_called()
         smoke.assert_not_called()
+
+    def test_arm_without_workspace_flags_keeps_stable_measured_goal_path(self):
+        argv = ["train", "--arm", str(ROOT / "robots/conti/arm_reference.json")]
+        with patch("sys.argv", argv), \
+             patch.object(run, "get_config", return_value=get_config()), \
+             patch("robots.conti.arm.add_targets") as add_targets, \
+             patch("robots.conti.arm_workspace.resolve", side_effect=AssertionError("unexpected workspace sweep")), \
+             patch.object(run, "main") as train:
+            run.cli()
+        add_targets.assert_called_once()
+        config = train.call_args.args[0]
+        self.assertEqual(config["max_control_torque_nm"], .01)
+        self.assertFalse(train.call_args.kwargs["evaluate"])
 
 
 if __name__ == "__main__":

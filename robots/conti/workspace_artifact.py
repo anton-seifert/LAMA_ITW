@@ -51,7 +51,8 @@ def create(*, physics: dict[str, Any], radius_m: float, edge_m: float,
            sweep_version: int, provenance_kind: str = "measured_tcp_sweeps",
            transfer: dict[str, Any] | None = None,
            measured_under_model_sha256: str | None = None,
-           lower_cells: list[list[int]] | None = None) -> dict[str, Any]:
+           lower_cells: list[list[int]] | None = None,
+           legacy_split_source: dict[str, Any] | None = None) -> dict[str, Any]:
     """Seal measured occupancy and its identity without any target assignments."""
     cells = sorted([list(cell) for cell in cells])
     model_sha = physics.get("effective_xml_sha256")
@@ -94,6 +95,7 @@ def create(*, physics: dict[str, Any], radius_m: float, edge_m: float,
                 "per_sweep_cell_growth": growth,
                 "measured_under_model_sha256": measured_under_model_sha256 or model_sha,
                 "transfer": transfer,
+                "legacy_split_source": legacy_split_source,
             },
         },
         "starts": {"provenance": {"kind": "measured_settled_poses", "seed": 1111},
@@ -166,6 +168,14 @@ def validate(document: dict[str, Any], *, require_id: bool = True) -> dict[str, 
             raise ValueError("Transferred occupancy must retain its source workspace and measured model identity.")
     elif transfer is not None or measured_under != model["model_sha256"]:
         raise ValueError("Measured workspace provenance must match its model; transfer metadata is inconsistent.")
+    legacy_source = provenance.get("legacy_split_source")
+    if provenance["kind"] == "legacy_measured_grid":
+        if (not isinstance(legacy_source, dict)
+                or type(legacy_source.get("version")) is not int
+                or legacy_source.get("version") not in (1, 2)
+                or not isinstance(legacy_source.get("workspace_sha256"), str)
+                or len(legacy_source["workspace_sha256"]) != 64):
+            raise ValueError("Legacy measured workspace must retain the source split-file identity.")
     if type(provenance.get("sample_count_inside_sphere")) is not int or provenance["sample_count_inside_sphere"] < 0:
         raise ValueError("Invalid measured sample count.")
     poses = starts.get("poses")
@@ -244,6 +254,7 @@ def from_legacy(document: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any
         provenance_kind=provenance_kind,
         transfer=provenance_transfer,
         measured_under_model_sha256=measured_under,
+        legacy_split_source={"version": document["version"], "workspace_sha256": old_sha},
         lower_cells=[],
     )
     legacy = {

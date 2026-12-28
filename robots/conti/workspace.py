@@ -134,6 +134,7 @@ def transfer(work, cfg, bank):
         measured_under_model_sha256=old_provenance["measured_under_model_sha256"],
         transfer={"explicit": True, "source_workspace_id": source_id,
                   "source_model_sha256": source_model_sha},
+        legacy_split_source=old_provenance.get("legacy_split_source"),
         lower_cells=work.get("diagnostics", {}).get("lower_measured_cells", []),
     )
     if work.get("_legacy_split"):

@@ -28,6 +28,7 @@ In der aktiven Projektumgebung direkt eingeben. Im neuen Terminal genügt
 | `python -m robots.conti.run --arm --workspace PATH --prepare-only` | Ein genaues Workspace-Artefakt laden und auf Modellkompatibilität prüfen |
 | `python -m robots.conti.run --arm --reuse [PATH] --prepare-only` | Workspace-Artefakt explizit übernehmen und Provenienz bewahren |
 | `python -m robots.conti.run --arm --resweep --prepare-only` | Sweep trotz Cache neu aufnehmen und Workspace-Artefakt speichern |
+| `train --arm [JSON]` | Stable-Arm-Pfad mit separat gemessenen Trainings- und Validierungszielen |
 
 **Modell auswählen** · Die ersten beiden Nummern bleiben fest. Danach folgen
 Runs mit Checkpoint (neueste zuerst) und generierte XMLs aus `assets/`.
@@ -430,9 +431,12 @@ neu gemessen; die Zellen behalten ihre Ursprungsmodell-ID und zählen nicht als
 Messung unter der Zielphysik. `--resweep` erzwingt neue Messspuren, auch wenn
 ein Cache-Treffer existiert. `--edge-mm` und `--goal-mm` ändern Raster
 beziehungsweise Zielradius. `--sweep-workers` setzt parallele Messprozesse,
-standardmäßig vier. Die Validation weist gespeicherte Arbeitsraumzellen später
-über ein eigenes versioniertes Split-Artefakt festen und wechselnden
-Evaluationsgruppen zu.
+standardmäßig vier.
+
+`train --arm` ohne Workspace-Schalter behält den Stable-Pipelinepfad mit
+separat gemessenen Trainings- und Validierungszielen bei. Die Workspace-Seite
+erzeugt dabei keine Voxelziele oder Splits; voxelbasiertes Armtraining gehört
+zur Validation-Seite.
 
 Für das Viermodul-Beispiel reichen 20 gemessene Starts bei 50 mm Zielradius
 plus 5 mm Abstand nicht als Garantie für alle zentralen Zellen. Das Beispiel

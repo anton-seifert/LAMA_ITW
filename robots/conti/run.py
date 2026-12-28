@@ -66,13 +66,15 @@ def cli():
     maps.add_argument("--workspace", type=Path, help="Require a specific matching workspace.")
     maps.add_argument("--resweep", action="store_true", help="Repeat the measurement even for a known arm.")
     maps.add_argument("--reuse", nargs="?", const="last", metavar="WORKSPACE.json",
-                      help="Reuse last measured voxel split or specify a map. Changed models remeasure starts.")
+                      help="Reuse the last measured workspace or explicitly transfer a specified map.")
     parser.add_argument("--prepare-only", action="store_true", help="Resolve the workspace and exit before training.")
     parser.add_argument("--edge-mm", type=float, help="Voxel size in mm (default 10).")
     parser.add_argument("--goal-mm", type=float, help="Override the goal radius in mm (arm default 50).")
     parser.add_argument("--sweep-workers", type=int, help="Concurrent measurement processes (default 4).")
     args = parser.parse_args()
     grid_args = args.edge_mm is not None
+    workspace_mode = (args.prepare_only or args.workspace is not None or args.reuse is not None
+                      or args.resweep or args.edge_mm is not None)
     if args.arm is None and (args.imu_boundary is not None or args.pilot or args.workspace or args.reuse
                          or args.goal_mm is not None
                          or args.resweep or args.prepare_only or grid_args or args.sweep_workers is not None):
@@ -84,20 +86,31 @@ def cli():
     if args.smoke or args.pilot:
         os.environ["WANDB_MODE"] = "disabled"
     if args.arm:
-        from robots.conti.arm import arm_config
+        from robots.conti.arm import add_targets, arm_config, pilot_config
         from robots.conti.arm_workspace import resolve
         from robots.conti.config_baseline import get_config as baseline
 
-        if not args.prepare_only:
-            parser.error("The Workspace branch only prepares measured artifacts; arm training belongs to Validation.")
-        if args.pilot or args.smoke:
-            parser.error("Workspace preparation does not run PPO. Use the Validation branch for training.")
-
         with TemporaryDirectory() as tmp:
-            base = baseline()
+            base = baseline() if args.smoke or args.pilot or args.prepare_only else get_config()
             try:
                 config = arm_config(base, Path(tmp) / "arm.xml", imu_boundary=args.imu_boundary,
                                     parameters=None if args.arm is True else args.arm, goal_mm=args.goal_mm)
+                if not workspace_mode:
+                    if args.sweep_workers is not None:
+                        parser.error("--sweep-workers requires a workspace preparation or workspace-backed Validation run.")
+                    print("Arm trial uses separately measured training and validation goals.", flush=True)
+                    add_targets(config)
+                    if args.smoke:
+                        return smoke(config)
+                    if args.pilot:
+                        pilot_config(config)
+                    if args.cases is None:
+                        print("Skipping the nominal six-module benchmark for this arm.", flush=True)
+                    return main(config, evaluate=args.cases is not None, cases_path=args.cases)
+                if not args.prepare_only:
+                    parser.error("Voxel-based workspace training belongs to the Validation branch.")
+                if args.pilot or args.smoke:
+                    parser.error("--prepare-only does not run PPO.")
                 work = resolve(config, exact=args.workspace, resweep=args.resweep, reuse=args.reuse,
                                edge_mm=args.edge_mm,
                                workers=4 if args.sweep_workers is None else args.sweep_workers)
