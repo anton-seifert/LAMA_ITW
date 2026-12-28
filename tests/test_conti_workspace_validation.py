@@ -144,6 +144,23 @@ class WorkspaceValidationTests(unittest.TestCase):
         self.assertFalse(workspace_validation._legacy_matches_options(
             legacy, seed=613, holdout_share=.25, region_size=None, holdout_explicit=True))
 
+    def test_cache_entry_with_wrong_request_key_is_not_used_for_explicit_options(self):
+        cache = self.root / "stale-split-cache"
+        default_path = workspace_validation._sidecar_path(cache, self.work, seed=613,
+                                                          holdout_share=.25, region_size=None)
+        stale = workspace_validation.create(workspace_artifact.document(self.work),
+                                            seed=777, holdout_share=.35)
+        workspace_validation.write(default_path, stale, self.work)
+        config = arm_config(get_config(), self.root / "stale-cache.xml",
+                            parameters=ROOT / "robots/conti/arm_reference.json")
+        loaded, selected = workspace_validation.resolve(
+            config, exact=LEGACY, root=cache, holdout_share=.25,
+            split_options_explicit=True, holdout_explicit=True, workers=1)
+        self.assertEqual(loaded["workspace_id"], self.work["workspace_id"])
+        self.assertEqual(selected["method"], "preserved_legacy_v1")
+        self.assertEqual(selected["seed"], self.legacy["seed"])
+        self.assertNotEqual(selected["split_id"], stale["split_id"])
+
     def test_explicit_split_options_reject_conflicting_adjacent_sidecar(self):
         artifact_dir = self.root / "conflicting-checkpoint"
         artifact_dir.mkdir()

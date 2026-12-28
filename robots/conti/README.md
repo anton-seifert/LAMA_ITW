@@ -28,10 +28,10 @@ In der aktiven Projektumgebung direkt eingeben. Im neuen Terminal genügt
 | `python -m robots.conti.run --arm --workspace PATH --prepare-only` | Ein genaues Workspace-Artefakt laden und auf Modellkompatibilität prüfen |
 | `python -m robots.conti.run --arm --reuse [PATH] --prepare-only` | Workspace-Artefakt explizit übernehmen und Provenienz bewahren |
 | `python -m robots.conti.run --arm --resweep --prepare-only` | Sweep trotz Cache neu aufnehmen und Workspace-Artefakt speichern |
-| `train --arm [JSON]` | Stable-Pfad mit separat gemessenen Trainings- und Validierungszielen |
+| `train --arm [JSON]` | Gemessenen Arbeitsraum laden und voxelbasiert mit disjunktem Split trainieren |
 | `train --arm --workspace PATH` | Exaktes Workspace-Artefakt plus separaten Split-Sidecar laden und voxelbasiert trainieren |
-| `train --arm --pilot` | Kurzer Stable-Arm-Lauf; mit Workspace-Schaltern läuft Split-Validation |
-| `train --arm --smoke` | Offline-Pipelinecheck im gewählten Stable- oder Workspace-Pfad |
+| `train --arm --pilot` | Kurzer Arm-Lauf mit Validation und ohne Abschlusstest |
+| `train --arm --smoke` | Kurzer PPO-Pipelinecheck ohne W&B oder Abschlusstest |
 
 **Modell auswählen** · Die ersten beiden Nummern bleiben fest. Danach folgen
 Runs mit Checkpoint (neueste zuerst) und generierte XMLs aus `assets/`.
@@ -447,9 +447,13 @@ Training geprüft. `--holdout` ändert den insgesamt reservierten Anteil;
 `--region-size` setzt eine feste Feldgröße je Quadrant, `--workspace-seed`
 die Split-Seed. Mit `--workspace PATH` liest Validation dieses Artefakt,
 ohne neue Sweeps oder Startmessungen anzustoßen. Beide Artefakte landen auch
-im Checkpointordner. Ohne `--workspace`, `--reuse`, `--resweep`, `--edge-mm`
-oder Split-Option bleibt `train --arm` beim Stable-Pfad mit separat gemessenen
-Trainings- und Validierungszielen; dieser Pfad erzeugt keine Workspace-Splits.
+im Checkpointordner. `train --arm` ohne Workspace-Schalter verwendet weiter
+die voreingestellte Workspace-Auflösung und Voxel-Splits. Ein explizites
+`--workspace PATH` wählt das genaue Artefakt und sein passendes
+`workspace_splits.json`; ein widersprechender expliziter Seed, Holdout oder
+eine Feldgröße wird mit einer verständlichen Fehlermeldung abgelehnt.
+`--prepare-only` bleibt davon getrennt und erstellt oder lädt nur das
+splitfreie Workspace-Artefakt.
 
 Für das Viermodul-Beispiel reichen 20 gemessene Starts bei 50 mm Zielradius
 plus 5 mm Abstand nicht als Garantie für alle zentralen Zellen. Das Beispiel

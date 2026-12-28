@@ -334,6 +334,15 @@ def _sidecar_path(root, work, *, seed, holdout_share, region_size):
     return root / "splits" / f"{key}.json"
 
 
+def _sidecar_matches_request(split, *, seed, holdout_share, region_size):
+    if split["seed"] != seed:
+        return False
+    if region_size is not None:
+        return split.get("region_sizes_per_quadrant") == [region_size]
+    return (split.get("method") == "connected_quadrant_fields_v1"
+            and np.isclose(split.get("requested_holdout_share", split["holdout_share"]), holdout_share))
+
+
 def _legacy_matches_options(legacy, *, seed, holdout_share, region_size,
                             holdout_explicit=False, seed_explicit=False):
     if not legacy:
@@ -367,9 +376,8 @@ def resolve(config, *, exact=None, reuse=None, resweep=False, edge_mm=None,
         if seed_explicit:
             matches = matches and candidate["seed"] == seed
         if holdout_explicit:
-            matches = (matches and candidate["method"] == "connected_quadrant_fields_v1"
-                       and np.isclose(candidate.get("requested_holdout_share", candidate["holdout_share"]),
-                                      holdout_share))
+            matches = (matches and np.isclose(candidate.get("requested_holdout_share", candidate["holdout_share"]),
+                                               holdout_share))
         if region_size is not None:
             matches = matches and candidate_region_sizes == [region_size]
         if split_options_explicit and not matches:
@@ -378,12 +386,16 @@ def resolve(config, *, exact=None, reuse=None, resweep=False, edge_mm=None,
                              "or select a workspace without that sidecar.")
         if matches or not split_options_explicit:
             adjacent_split = candidate
+    split = None
     if adjacent_split is not None:
         # A matching checkpoint-adjacent sidecar is the explicit pair selected by the user.
         split = adjacent_split
     elif sidecar.is_file():
-        split = load(sidecar, work)
-    else:
+        candidate = load(sidecar, work)
+        if _sidecar_matches_request(candidate, seed=seed, holdout_share=holdout_share,
+                                    region_size=region_size):
+            split = candidate
+    if split is None:
         if legacy is None:
             source = work["occupancy"]["provenance"].get("legacy_split_source")
             if source is not None:
@@ -411,7 +423,15 @@ def resolve(config, *, exact=None, reuse=None, resweep=False, edge_mm=None,
             holdout_explicit=holdout_explicit, seed_explicit=seed_explicit)
         split = (from_legacy(work, legacy) if preserve_legacy else
                  create(work, seed=seed, holdout_share=holdout_share, region_size=region_size))
-        write(sidecar, split, work)
+        cache_seed = split["seed"]
+        cache_share = split.get("requested_holdout_share", holdout_share)
+        cache_region = region_size
+        if split["method"].startswith("preserved_legacy_"):
+            sizes = split.get("region_sizes_per_quadrant", [])
+            cache_region = sizes[0] if sizes else None
+        cache_path = _sidecar_path(root, work, seed=cache_seed, holdout_share=cache_share,
+                                   region_size=cache_region)
+        write(cache_path, split, work)
     attach(config, work, split)
     return work, split
 
