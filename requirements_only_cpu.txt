@@ -44,7 +44,7 @@ zipp==3.23.0
 
 
 # Training, evaluation, tuning, and video entry points
-wandb==0.24.0
+wandb==0.24.1
 optuna==4.7.0
 inputimeout==1.0.4
 moviepy==2.2.1
