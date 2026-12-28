@@ -96,4 +96,3 @@ def test_hull_fills_radial_gap_as_unverified_cells():
     cells = sweep_v3._fill_hull(bounds, 0.01, 0.5)
     assert len(cells) >= 3
     assert all(cell[2] == 10 for cell in cells)
-

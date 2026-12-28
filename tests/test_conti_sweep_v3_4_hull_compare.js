@@ -341,4 +341,3 @@ console.log("Innen Versatzkreis + außen adaptiver PCHIP · " + JSON.stringify({
 console.log("V3.4 envelope runtime checks passed · default algorithms " + JSON.stringify(rows));
 console.log("initial adaptive knots", initialHull.outerMeta.supportCount,
   "· remaining miss", initialHull.outerMeta.maxAdaptiveMiss.toFixed(1), "mm");
-
