@@ -1,5 +1,6 @@
-"""Contracts for the arm workspace, disjoint holdouts and target sampling."""
+"""Contracts for the arm workspace, disjoint holdouts and model selection."""
 from collections import Counter
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import tempfile
@@ -11,6 +12,7 @@ import numpy as np
 from robots.conti.arm import arm_config
 from robots.conti.config_baseline import get_config
 from robots.conti.env import RobotWorldEnv
+from robots.conti.selection import rank, VoxelValidation
 from robots.conti.sweep import commands, rotate
 from robots.conti.test_set import load_cases
 from robots.conti.voxels import grid, mark, partition, proportional_partition
@@ -117,6 +119,50 @@ class WorkspaceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "splits"):
             load_cases(config=dict(self.cfg, workspace_sha256="changed"))
 
+    def test_validation_rotates_half_only_and_logs_both_rates(self):
+        self.assertEqual((self.cfg["eval_freq"],self.cfg["n_eval_episodes"]), (30000, 40))
+        run = Mock(disabled=False)
+        cb = VoxelValidation(Mock(), self.cfg, self.work, self.root / "checkpoint", run)
+        cb.model = Mock()
+        fake_rows = [dict(success=True, steps=4, reset_failure="", final_distance_m=.01, **{"return": 1.})]*20
+        failed = [dict(fake_rows[0], success=False, **{"return": 1000.})]*20
+        self.assertGreater(rank(fake_rows), rank(failed))
+        with patch("robots.conti.selection.sync_envs_normalization"), patch.object(cb, "save_candidate"), \
+                patch.object(cb, "refresh"), patch("robots.conti.selection.evaluate",
+                side_effect=[fake_rows, failed]*2) as evaluate:
+            cb.validate()
+            cb.validate()
+        panels = [c.args[3] for c in evaluate.call_args_list]
+        self.assertEqual([len(p) for p in panels], [20]*4)
+        self.assertEqual(panels[0], panels[2])
+        self.assertNotEqual(panels[1], panels[3])
+        self.assertEqual(run.log.call_args.args[0]["validation/success_rate"], .5)
+        self.assertEqual(run.log.call_args.args[0]["validation/fixed_success_rate"], 1.)
+        self.assertEqual(run.log.call_args.args[0]["validation/random_success_rate"], 0.)
+
+    def test_three_candidates_share_extended_panel_and_winner_uses_matching_pair(self):
+        run = Mock(disabled=False)
+        cb = VoxelValidation(Mock(), self.cfg, self.work, self.root / "checkpoint", run)
+        cb.top = [((), step, self.root / str(step)) for step in (30, 60, 90)]
+        def result(successes):
+            return [dict(success=i < successes, steps=20, reset_failure="", final_distance_m=.05)
+                    for i in range(100)]
+
+        with patch.object(cb, "refresh"), patch("robots.conti.selection.load_checkpoint_config"), \
+                patch("robots.conti.selection.open_policy", return_value=nullcontext((Mock(), Mock()))), \
+                patch("robots.conti.selection.evaluate", side_effect=[result(42), result(58), result(51)]) as ev, \
+                patch("robots.conti.selection.promote") as promote:
+            cb._on_training_end()
+        panels = [c.args[3] for c in ev.call_args_list]
+        self.assertEqual([len(p) for p in panels], [100, 100, 100])
+        self.assertEqual(panels, [panels[0]] * 3)
+        for case in panels[0]:
+            self.assertIn(case["voxel"], self.work["splits"]["extended"])
+            self.assertNotIn(case["voxel"], self.work["splits"]["test"])
+        promote.assert_called_once_with(self.root / "60", cb.checkpoint)
+        report = json.loads((cb.directory / "selection.json").read_text())
+        self.assertEqual(report["selected_transitions"], 60)
+        run.summary.update.assert_called_once_with({"selection/success_rate": .58, "selection/transitions": 60})
 
 
 if __name__ == "__main__":
