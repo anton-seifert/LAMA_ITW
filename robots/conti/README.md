@@ -24,14 +24,10 @@ In der aktiven Projektumgebung direkt eingeben. Im neuen Terminal genügt
 | `tests` · `tests 05` | Dieselben 500 Fälle im Viewer mit Bericht |
 | `train` | Training mit W&B, Validierung und anschließendem Abschlusstest |
 | `train --smoke` | Kurzer Pipeline-Check ohne W&B und Abschlusstest |
-| `train --arm [JSON]` | Arm mit passender Voxelkarte trainieren. Optional Armparameter aus einer JSON-Datei laden |
-| `train --arm --prepare-only` | Karte und 20 Startposen vorbereiten. PPO und W&B bleiben aus |
-| `train --arm --workspace PATH` | Genau diese passende `workspace.json` verlangen |
-| `train --arm --reuse [PATH]` | Letzte Karte oder angegebene Datei übernehmen. Geänderte Physik zählt als Transfer |
-| `train --arm --resweep --prepare-only` | Sweep trotz Cache neu aufnehmen und Karte vorbereiten |
-| `train --arm --smoke` | Kurzer Offline-Check mit vorbereiteter Armkarte |
-| `train --arm --pilot` | Lokaler PPO-Kurzlauf mit 8.192 Transitions und zwei Validierungen |
-| `train --arm --smoke --imu-boundary 3` | Zwei IMUs an Spitze und Ende von Modul 3 testen |
+| `python -m robots.conti.run --arm [JSON] --prepare-only` | Arbeitsraum und 20 Startposen erzeugen oder laden, ohne PPO oder W&B |
+| `python -m robots.conti.run --arm --workspace PATH --prepare-only` | Ein genaues Workspace-Artefakt laden und auf Modellkompatibilität prüfen |
+| `python -m robots.conti.run --arm --reuse [PATH] --prepare-only` | Workspace-Artefakt explizit übernehmen und Provenienz bewahren |
+| `python -m robots.conti.run --arm --resweep --prepare-only` | Sweep trotz Cache neu aufnehmen und Workspace-Artefakt speichern |
 
 **Modell auswählen** · Die ersten beiden Nummern bleiben fest. Danach folgen
 Runs mit Checkpoint (neueste zuerst) und generierte XMLs aus `assets/`.
@@ -414,54 +410,52 @@ auf `#` setzen.
 ```bash
 model 1
 model robots/conti/arm_example.json
-train --arm robots/conti/arm_example.json --prepare-only
-train --arm robots/conti/arm_example.json
+python -m robots.conti.run --arm robots/conti/arm_example.json --prepare-only
 ```
 
-Ohne JSON nutzt `train --arm` das aktuelle fünfmodulige Profil mit 0,2 N·m
+Ohne JSON nutzt die Vorbereitung das aktuelle fünfmodulige Profil mit 0,2 N·m
 maximalem Sollmoment je Motor. Eine Parameterdatei überschreibt die angegebenen
 Werte. `max_control_torque_nm` ist das maximale Sollmoment je Motor.
 `goal_distance` ist der Erfolgsradius. `--goal-mm` kann ihn direkt übersteuern.
 `arm_example.json` beschreibt vier Module à 120 mm mit gemischter Elementzahl,
 0,009 N·m je Motor und 40 mm Zielradius. Berichte und Viewer verwenden den
-Limitwert des jeweils geladenen Modells.
-Für die historische 10-mN·m-Referenz gilt
-`train --arm robots/conti/arm_reference.json --workspace robots/conti/workspace_v1.json`.
-Die 45° je Modul wirken ausschließlich als Reward-Penalty, nicht als Anschlag.
+Limitwert des jeweils geladenen Modells. Die 45° je Modul wirken ausschließlich
+als Reward-Penalty, nicht als Anschlag.
 
-`--prepare-only` löst Map, Grid und Startposen auf, ohne PPO, Tests oder W&B.
-`--workspace PATH` verlangt exakt passende Physik, Armlänge und Zielradius.
-`--reuse PATH` übernimmt die Zielaufteilung bei gleicher Gesamtlänge als
-Transfer. Bei geänderter Physik werden 20 Startposen neu gemessen. Die
-Ergebnisse sind als `kind=transfer` markiert und kein regulärer Benchmark.
-`--resweep` erzwingt neue Messspuren, auch wenn ein Cache-Treffer existiert.
-`--edge-mm`, `--holdout` und `--goal-mm` ändern Raster, reservierten Anteil
-und Zielradius. Der Standard-Holdout ist zusammen etwa 25 %. `--sweep-workers`
-setzt parallele Messprozesse, standardmäßig vier.
+`--prepare-only` löst gemessene Belegung, Grid und Startposen auf, ohne PPO,
+Tests oder W&B. `--workspace PATH` verlangt exakt passende Physik, Armlänge
+und Zielradius. `--reuse PATH` übernimmt bei gleicher Gesamtlänge gemessene
+Zellen ausdrücklich als Transfer. Bei geänderter Physik werden 20 Startposen
+neu gemessen; die Zellen behalten ihre Ursprungsmodell-ID und zählen nicht als
+Messung unter der Zielphysik. `--resweep` erzwingt neue Messspuren, auch wenn
+ein Cache-Treffer existiert. `--edge-mm` und `--goal-mm` ändern Raster
+beziehungsweise Zielradius. `--sweep-workers` setzt parallele Messprozesse,
+standardmäßig vier. Die Validation weist gespeicherte Arbeitsraumzellen später
+über ein eigenes versioniertes Split-Artefakt festen und wechselnden
+Evaluationsgruppen zu.
 
 Für das Viermodul-Beispiel reichen 20 gemessene Starts bei 50 mm Zielradius
-plus 5 mm Abstand nicht als Garantie für alle zentralen Voxel. Das Beispiel
-verwendet deshalb 40 mm. `--imu-boundary` liegt zwischen 1 und `n−1`.
-Beim Fünfmodul-Profil sind das 1 bis 4. Die Option ergänzt eine zweite IMU
-hinter dem gewählten Modul. `--smoke` und `--pilot` verwenden die versionierte
-Baseline und deaktivieren W&B.
+plus 5 mm Abstand nicht als Garantie für alle zentralen Zellen. Das Beispiel
+verwendet deshalb 40 mm. `--imu-boundary` liegt zwischen 1 und `n−1`. Beim
+Fünfmodul-Profil sind das 1 bis 4. Die Option ergänzt eine zweite IMU hinter
+dem gewählten Modul.
 
 ## Arbeitsraum und Sweeps
 
-Die Karte wird vor jedem Armtraining anhand von Physik, Armlänge, Zielradius,
-Voxelgröße und Holdout geprüft. Ein exakter Cache-Treffer wird wiederverwendet.
-Bei anderer Gridgröße nutzt der Resolver passende Rohmessungen erneut. Ohne
-passende Karte oder Rohmessung misst er 72 Sweep-Fälle und 20 Startposen,
-standardmäßig mit vier Workern, bevor W&B startet. `workspace_v2.json` ist
-die gebündelte 10-mN·m-Karte ohne Rohspuren. Für einen Sweep-Viewer dazu erst
-eine Aufnahme mit `--resweep` erstellen. Neue Karten verweisen in
-`recording.txt` auf den Rohordner unter `logs/conti/workspaces/recordings`.
-Ältere Karten können ihre Rohdateien direkt neben `workspace.json` haben.
+Die Arbeitsraumkarte wird anhand von Physik, Armlänge, Zielradius und Raster
+geprüft. Ein exakter Cache-Treffer wird wiederverwendet. Bei anderer
+Gridgröße nutzt der Resolver passende Rohmessungen erneut. Ohne passende Karte
+oder Rohmessung misst er 72 Sweep-Fälle und 20 Startposen, standardmäßig mit
+vier Workern. `workspace_v2.json` ist die gebündelte 10-mN·m-Karte ohne
+Rohspuren. Für einen Sweep-Viewer dazu erst eine Aufnahme mit `--resweep`
+erstellen. Neue Karten verweisen in `recording.txt` auf den Rohordner unter
+`logs/conti/workspaces/recordings`. Ältere Karten können ihre Rohdateien direkt
+neben `workspace.json` haben.
 
 ```bash
-train --arm --prepare-only
-train --arm --edge-mm 8 --holdout 0.25 --sweep-workers 4 --prepare-only
-train --arm --resweep --prepare-only
+python -m robots.conti.run --arm --prepare-only
+python -m robots.conti.run --arm --edge-mm 8 --sweep-workers 4 --prepare-only
+python -m robots.conti.run --arm --resweep --prepare-only
 python -m robots.conti.sweep_view full45 05
 python -m robots.conti.sweep_view full45 05 --folder logs/conti/workspaces/MEASUREMENT
 python -m robots.conti.sweep_video --folder PFAD --out PFAD --speed 0.5

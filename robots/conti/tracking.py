@@ -14,14 +14,8 @@ from robots.conti.monitor import write_tables
 
 
 def wandb_config(config):
-    """Keep the voxel algorithm identity while excluding its coordinate payloads."""
-    result = {key: value for key, value in config.items()
-              if key not in ("training_voxels", "voxel_starts")}
-    if "training_voxels" in config:
-        result["training_voxel_count"] = len(config["training_voxels"])
-    if "voxel_starts" in config:
-        result["voxel_start_count"] = len(config["voxel_starts"])
-    return result
+    """Return the resolved training configuration without coordinate payloads."""
+    return dict(config)
 
 
 def _robot_parameters(snapshot: Path, config: dict):
@@ -71,12 +65,6 @@ def publish_robot(run, checkpoint_dir: Path, config: dict, config_file: Path | N
     columns = {f"robot_{key}": params[key] for key in ("model", "xml_sha256", "calibration")}
     for key in ("masses_kg", "bending_stiffness_nm_per_rad", "axial_stiffness_n_per_m"):
         columns[f"robot_{key}"] = params["segments"][key]
-    for key in ("voxel_algorithm_version", "voxel_sweep_version", "workspace_sha256",
-                "training_voxel_count", "voxel_edge_m", "voxel_radius_m", "workspace_seed"):
-        if key in config:
-            columns[key] = config[key]
-    if "training_voxels" in config:
-        columns["training_voxel_count"] = len(config["training_voxels"])
     artifact = wandb.Artifact("conti-robot", type="robot", metadata=columns.copy())
     for filename in ("robot.xml", "parameters.json", "manifest.json"):
         artifact.add_file(str(checkpoint_dir / filename), name=filename)
