@@ -85,8 +85,8 @@ train --arm --prepare-only
 ```
 
 Die rohe Messung erzeugt nur Messdaten. Hülle und Rotation bleiben getrennte
-Schätzungen; `workspace_cells` darf später von Validation konsumiert werden,
-aber Workspace selbst vergibt keine Training-/Holdout-/Test-Splits. Die
+Schätzungen; Validation konsumiert die deduplizierte finale Schicht
+`workspace_cells`. Workspace selbst vergibt keine Training-/Holdout-/Test-Splits. Die
 Messungen belegen Reichweite, nicht Halten oder Hardware-Sicherheit.
 
 Gezielte Prüfungen: 47 Workspace-/Hull-/Pipeline-/Viewer-/Arm-Workspace- und
