@@ -1,3 +1,5 @@
+# Install the local Conti commands from the repository root.
+-e .
 absl-py==2.3.1
 ale-py==0.11.2
 alembic==1.18.3

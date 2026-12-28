@@ -6,6 +6,7 @@ __pycache__/
 # Virtuelle Umgebungen (WICHTIG!)
 .venv/
 venv/
+*.egg-info/
 env/
 
 # VS Code Settings
@@ -13,6 +14,7 @@ env/
 
 # MuJoCo Logs oder temporäre Dateien (optional)
 *.log
+MUJOCO_LOG.TXT
 
 tensorboard/
 monitor_logs/
@@ -30,10 +32,12 @@ interisting_models/
 models/
 
 wandb/
+evaluations/
+render_infos/
 
-configurations/config_3DOF.py
-configurations/config_3DOF_SAC.py
-configurations/config_conti.py
-configurations/config_test.py
 
 check_amd.py
+/logs/conti/
+
+# Local Conti experiments. Keep the template and reference baseline tracked.
+/robots/conti/config.py

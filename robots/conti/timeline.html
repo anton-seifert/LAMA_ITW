@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conti · Replay</title>
+<style>
+  :root {color-scheme:dark;--ink:#eef3f8;--muted:#a3b2c4;--line:#344354;--accent:#77e4c4}
+  * {box-sizing:border-box}
+  body {margin:0;background:#0d141e;color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+  main {max-width:1380px;margin:auto;padding:clamp(14px,3vw,44px)}
+  header,footer,.row,.values,nav,.transport {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  header,footer,.row,.transport {justify-content:space-between}
+  h1,h2 {font-size:clamp(20px,2vw,26px);font-weight:600;letter-spacing:-.03em;margin:0}
+  h2 {font-size:14px;letter-spacing:0;font-weight:550}
+  .label {color:var(--muted);font-size:13px}
+  .tag {color:var(--accent);font-weight:650;font-size:12px;letter-spacing:.13em;text-transform:uppercase}
+  .grid {display:grid;grid-template-columns: minmax(0,1fr) minmax(0,1.15fr);gap:20px;margin:20px 0}
+  .card {border:1px solid var(--line);border-radius:14px;background:#141e2b;overflow:hidden}
+  #pose {display:block;width:100%;aspect-ratio:4/3;background:#000;object-fit:contain}
+  .transport {padding:16px}
+  .plots {display:grid;grid-template-rows:repeat(3,minmax(122px,1fr));min-width:0}
+  section {padding:12px 16px 6px;display:flex;flex-direction:column;min-width:0}
+  section+section {border-top:1px solid var(--line)}
+  .values,output,.tick {font:13px/1.3 ui-monospace,monospace;font-variant-numeric:tabular-nums}
+  .values {gap:9px}
+  canvas {display:block;width:100%;height:100%;position:absolute;touch-action:none;cursor:crosshair}
+  .plot {position:relative;min-height:82px;flex:1}
+  button {font:inherit;font-weight:550;min-height:38px;min-width:38px;color:var(--ink);
+          background:#203042;border:1px solid #405068;border-radius:8px;cursor:pointer;padding:7px 12px}
+  button:hover {border-color:var(--accent)}
+  button:focus-visible,input:focus-visible {outline:2px solid white;outline-offset:3px}
+  button:disabled {opacity:.4;cursor:default}
+  #play {background:var(--accent);color:#08241c;border-color:transparent;width:82px}
+  input {margin:0;accent-color:var(--accent);cursor:pointer}
+  #position {width:100%;height:22px}
+  #speed {width:112px}
+  .speed {display:flex;align-items:center;gap:9px}
+  #rate {min-width:5ch}
+  footer {border-top:1px solid var(--line);padding-top:16px}
+  @media(max-width:900px){.grid{grid-template-columns:1fr;gap:12px}.plots{grid-template-rows:repeat(3,154px)}
+    #pose{max-height:42vh}.values{font-size:12px}nav{gap:7px}.transport,section{padding:10px}}
+</style>
+<main>
+  <header>
+    <div><div class="tag">Conti &nbsp; / &nbsp; MuJoCo replay</div><h1 id="case"></h1></div>
+    <div><div class="label" id="step"></div><output id="time"></output></div>
+  </header>
+  <div class="grid">
+    <div class="card">
+      <img id="pose" alt="Recorded MuJoCo robot and target" draggable="false">
+      <div class="transport">
+        <input id="position" type="range" min="0" value="0" step="1" aria-label="Control step">
+        <nav>
+          <button id="prev" aria-label="Previous step">‹</button>
+          <button id="play">Play</button>
+          <button id="next" aria-label="Next step">›</button>
+        </nav>
+        <label class="speed"><span class="label">Speed</span>
+          <input id="speed" type="range" min="0.05" max="3" step="0.05" value="1">
+          <output id="rate"></output></label>
+      </div>
+    </div>
+    <div class="card plots">
+      <section><div class="row"><h2>Motor command <span class="label">N·m</span></h2><div class="values"></div></div>
+        <div class="plot"><canvas aria-label="Motor torque by time"></canvas></div></section>
+      <section><div class="row"><h2>Change per step <span class="label">N·m</span></h2><div class="values"></div></div>
+        <div class="plot"><canvas aria-label="Torque change by time"></canvas></div></section>
+      <section><div class="row"><h2>TCP error <span class="label">mm</span></h2><div class="values"></div></div>
+        <div class="plot"><canvas aria-label="Distance to target by time"></canvas></div></section>
+    </div>
+  </div>
+  <footer>
+    <button id="peak"></button>
+    <span class="label">Drag any graph to seek. Space plays or pauses. ← and → step through the recording.</span>
+  </footer>
+</main>
+<script id="trace" type="application/json">__TRACE_JSON__</script>
+<script>
+  'use strict';
+  const data = JSON.parse(document.getElementById('trace').textContent);
+  const el = id => document.getElementById(id);
+  const end = data.frames.length - 1, duration = data.time_s[end];
+  const channels = ['+X', '+Y', '−X', '−Y'];
+  const colors = ['#7abbff', '#ffb858', '#e898de', '#68debd'];
+  const goal = 1000 * data.radius;
+  const series = [data.torque_nm, data.delta_nm, data.distance_m.map(v => [1000 * v])];
+  const plots = Array.from(document.querySelectorAll('canvas'));
+  const left = 54, right = 12;
+  let index = 0, speed = data.speed, playing = false, started, offset, timer;
+  el('case').textContent = data.caseId === null ? 'Random start' : 'Case ' + data.caseId;
+  el('position').max = end;
+  el('speed').max = Math.max(3, speed);
+  el('speed').min = Math.min(0.05, speed);
+  el('speed').value = speed;
+  el('rate').textContent = speed.toFixed(2) + '×';
+  const peaks = data.delta_nm.map(row => Math.max(...row.map(Math.abs)));
+  const peak = peaks.indexOf(Math.max(...peaks));
+  el('peak').textContent = 'Peak |Δτ|  ' + peaks[peak].toFixed(4) + ' N·m  ·  Step ' + peak;
+  const ranges = series.map((rows, j) => {
+    const max = Math.max(j === 2 ? goal : 0.0001, ...rows.flat().map(Math.abs)) * 1.08;
+    return [j === 1 ? -max : 0, max];
+  });
+  const readouts = plots.map((canvas, j) => {
+    const container = canvas.closest('section').querySelector('.values');
+    const labels = j === 2 ? ['TCP', 'Goal'] : channels;
+    return labels.map((name, k) => {
+      const field = document.createElement('span');
+      field.style.color = j === 2 ? [colors[0], colors[3]][k] : colors[k];
+      container.append(field);
+      return value => {
+        const fixed = value.toFixed(j === 2 ? 1 : 4);
+        field.textContent = name + ' ' + (Number(fixed) === 0 ? fixed.replace('-', '') : fixed);
+      };
+    });
+  });
+  function draw(canvas, j) {
+    const {width:w, height:h} = canvas.getBoundingClientRect(), ratio = window.devicePixelRatio || 1;
+    const width = w - left - right, height = h - 32;
+    if (width <= 0 || height <= 0) return;
+    if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) {
+      canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio);
+    }
+    const c = canvas.getContext('2d');
+    c.setTransform(ratio, 0, 0, ratio, 0, 0);
+    c.clearRect(0, 0, w, h);
+    const [low, high] = ranges[j];
+    const x = step => left + width * step / end;
+    const y = value => 10 + height * (high - value) / (high - low);
+    function line(x1, y1, x2, y2, color) {
+      c.strokeStyle = color; c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke();
+    }
+    c.font = '11px ui-monospace,monospace'; c.fillStyle = '#a3b2c4'; c.lineWidth = 1;
+    c.textAlign = 'right';
+    [low, (low + high) / 2, high].forEach(value => {
+      line(left, y(value), w - right, y(value), '#344354');
+      c.fillText(value.toFixed(j === 2 ? 0 : 3), left - 6, y(value) + 4);
+    });
+    const intervals = Math.min(end, width < 330 ? 2 : 4);
+    for (let i = 0; i <= intervals; i++) {
+      const step = Math.round(end * i / intervals);
+      c.textAlign = i === intervals ? 'right' : i ? 'center' : 'left';
+      c.fillText(data.time_s[step].toFixed(2) + ' s', x(step), h - 4);
+    }
+    if (j === 2) {
+      c.setLineDash([6, 4]); line(left, y(goal), w - right, y(goal), colors[3]); c.setLineDash([]);
+    }
+    const rows = series[j];
+    rows[0].forEach((_, k) => {
+      c.strokeStyle = colors[k]; c.lineWidth = 1.8; c.beginPath();
+      rows.forEach((v, i) => c.lineTo(x(i), y(v[k]))); c.stroke();
+    });
+    c.lineWidth = 1.3; line(x(index), 7, x(index), 12 + height, '#f4f8fc');
+    rows[index].forEach((value, k) => {
+      c.fillStyle = colors[k]; c.beginPath(); c.arc(x(index), y(value), 3.4, 0, 2 * Math.PI); c.fill();
+      readouts[j][k](value);
+    });
+    if (j === 2) readouts[j][1](goal);
+  }
+  function show(step) {
+    index = Math.max(0, Math.min(end, Math.round(step)));
+    el('pose').src = 'data:image/jpeg;base64,' + data.frames[index];
+    el('position').value = index;
+    el('step').textContent = 'Step ' + index + ' / ' + end;
+    el('time').textContent = data.time_s[index].toFixed(3) + ' / ' + duration.toFixed(3) + ' s';
+    el('prev').disabled = index === 0;
+    el('next').disabled = index === end;
+    el('play').textContent = playing ? 'Pause' : index === end ? 'Replay' : 'Play';
+    plots.forEach(draw);
+  }
+  function seek(step) {
+    playing = false; cancelAnimationFrame(timer); show(step);
+  }
+  function tick(now) {
+    if (!playing) return;
+    const step = offset + Math.floor(Math.max(0, now - started) * speed / (1000 * data.dt));
+    if (step >= end) return seek(end);
+    if (step !== index) show(step);
+    timer = requestAnimationFrame(tick);
+  }
+  function toggle() {
+    if (playing) return seek(index);
+    playing = true; started = performance.now(); offset = index === end ? 0 : index;
+    show(offset); timer = requestAnimationFrame(tick);
+  }
+  el('play').onclick = toggle;
+  el('prev').onclick = () => seek(index - 1);
+  el('next').onclick = () => seek(index + 1);
+  el('peak').onclick = () => seek(peak);
+  el('position').oninput = e => seek(Number(e.target.value));
+  el('speed').oninput = e => {
+    speed = Number(e.target.value); started = performance.now(); offset = index;
+    el('rate').textContent = speed.toFixed(2) + '×';
+  };
+  plots.forEach(canvas => {
+    const jump = e => {
+      const bounds = canvas.getBoundingClientRect();
+      seek((e.clientX - bounds.left - left) * end / (bounds.width - left - right));
+    };
+    canvas.onpointerdown = e => {canvas.setPointerCapture(e.pointerId); jump(e)};
+    canvas.onpointermove = e => {if (canvas.hasPointerCapture(e.pointerId)) jump(e)};
+  });
+  document.addEventListener('keydown', e => {
+    if (e.target.tagName === 'INPUT' || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key === 'ArrowLeft') seek(index - 1);
+    else if (e.key === 'ArrowRight') seek(index + 1);
+    else if (e.code === 'Space') toggle();
+    else return;
+    e.preventDefault();
+  });
+  new ResizeObserver(() => plots.forEach(draw)).observe(document.querySelector('.plots'));
+  show(0);
+</script>
+</html>
