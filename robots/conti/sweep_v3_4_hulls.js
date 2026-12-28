@@ -511,7 +511,7 @@ function renderCurve(rows,polar){
   }
   document.getElementById('algorithmComparison').innerHTML=
     '<table class=\"curve-table\"><thead><tr><th>Algorithmus · innen=außen</th><th>RMSE I/A · mm</th><th>r-z-Zellen</th>'+
-    '<th>zusätzliche r-z</th><th>3D-Voxel ≤ L</th><th>zusätzliche 3D</th><th>Extrema außen</th><th>adaptive Restlücke · mm</th></tr></thead><tbody>'+ 
+    '<th>zusätzliche r-z</th><th>3D-Voxel ≤ L</th><th>zusätzliche 3D</th><th>Extrema außen</th><th>adaptive Restlücke · mm</th></tr></thead><tbody>'+
     rowsHtml.join('')+'</tbody></table>';
 }
 function applyQuickIds(ids){
