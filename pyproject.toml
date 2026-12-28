@@ -20,6 +20,18 @@ dia = "robots.conti.shortcuts:cli"
 tests = "robots.conti.shortcuts:cli"
 score = "robots.conti.shortcuts:cli"
 train = "robots.conti.run:cli"
+conti-vast = "robots.conti.vast:cli"
+conti-warp-check = "robots.conti.warp_check:cli"
+conti-warp-benchmark = "robots.conti.warp_benchmark:cli"
+conti-warp-trajectory = "robots.conti.warp_trajectory:cli"
+
+[project.optional-dependencies]
+warp-check = [
+  "numpy==2.4.0",
+  "mujoco==3.4.0",
+  "mujoco-warp==3.5.0",
+  "warp-lang==1.11.0",
+]
 
 [tool.setuptools.packages.find]
 include = ["robots", "robots.*", "shared"]
