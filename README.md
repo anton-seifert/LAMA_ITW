@@ -2,37 +2,50 @@
 
 Robotics with reinforcement learning in MuJoCo: 2DOF, 3DOF, and an experimental continuum robot.
 
-## [Conti shortcuts](robots/conti/README.md#shortcuts)
+## Schneller Einstieg
 
-Activate the project environment with `source .venv/bin/activate`. For an
-existing installation, run `python -m pip install -e .` once from this directory.
+Im Repo-Root ausführen. Frischer Checkout:
 
-| Command | Action |
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m pip install -e .
+```
+
+In einer vorhandenen Umgebung: `source .venv/bin/activate` und bei Bedarf
+`python -m pip install -e .`.
+
+| Befehl | Wirkung |
 | --- | --- |
-| `model` · `model 1` · `model run` | Choose a model, inspect the parametric arm or view the selected run without a policy |
-| `rr` · `rr TIMESTAMP` | Select the latest complete checkpoint or a specific run |
-| `speed 05` · `speed 1` | Set half speed or real time for this terminal |
-| `diagnostics` · `diagnostics 05` | Watch all 20 diagnostic cases in one viewer |
-| `dia 12` · `dia 12 05` | Open the interactive timeline for diagnostic case 12 |
-| `score` | Run the final 500 cases without a viewer |
-| `tests` · `tests 05` | Watch the final 500 cases and save a report |
-| `train` · `train --smoke` | Train the nominal continuum model, or run a short offline check |
-| `train --arm [PARAMETERS.json]` | Train the parametric arm from a measured voxel workspace |
-| `train --arm --prepare-only` | Resolve or build the arm workspace, then stop before training |
-| `train --arm --reuse [workspace.json]` | Reuse a measured map as an explicitly marked transfer |
-| `sweep full45 05` · `sweep arc 05` | Replay recorded [arm sweeps](robots/conti/README.md#arbeitsraum-und-sweeps) in MuJoCo |
+| `sweep` | V3.5-Rohmessungen laden oder sieben Spuren auf dem 0,2-N·m-Arm aufnehmen; 10-mm-Workspace schreiben |
+| `sweep --force` | Sieben V3.5-Spuren neu messen und den neuen Datensatz zum Cache machen |
+| `sweep --edge-mm 5` | Bestehenden Raw-Cache ohne Simulation mit 5-mm-Raster auswerten; fehlt er, sieben Spuren aufnehmen |
+| `sweep --map` | Letzte interaktive Workspace-Karte öffnen |
+| `sweep --view` | Standardspur `slow_shared` im nativen MuJoCo-Viewer abspielen |
+| `sweep --view --trace slow_shared --speed 05` | Gespeicherte Spur mit 0,5×-Tempo abspielen |
+| `sweep full45 05 --folder logs/conti/arm-v2` | Alte V2-Spur `full45` im MuJoCo-Viewer abspielen |
+| `train --arm --prepare-only` | Workspace auflösen oder messen, dann ohne PPO und W&B beenden |
+| `train --arm` | Stable-Arm-Pfad mit separat gemessenen Trainings- und Validierungszielen ausführen |
+| `train --arm robots/conti/arm_example.json` | Stable-Arm-Pfad mit den angegebenen Parametern ausführen |
+| `train --smoke` | Nominalmodell kurz prüfen, ohne W&B oder Abschlusstest |
+| `train` | Nominales Continuum-Training mit W&B, Validation und Abschlusstest |
+| `model` | Modell im MuJoCo-Viewer auswählen |
+| `model 1` | Parametrischen Arm ohne Policy im MuJoCo-Viewer öffnen |
+| `model run` | Modell des mit `rr` ausgewählten Checkpoints ansehen |
+| `rr` | Neuesten vollständigen Checkpoint auswählen |
+| `rr TIMESTAMP` | Einen konkreten Checkpoint auswählen |
+| `speed 05` | Viewer-Tempo in diesem Terminal auf 0,5× setzen |
+| `diagnostics` | Alle Diagnosefälle im Viewer öffnen |
+| `dia 12` | Timeline für Diagnosefall 12 öffnen |
+| `score` | 500 Abschlusstestfälle ohne Viewer ausführen |
+| `tests` | Dieselben 500 Fälle im Viewer ansehen und Bericht speichern |
 
-A trailing speed applies once. `05` means 0.5× and `025` means 0.25×.
-
-Bare `train` keeps the nominal model. `--arm` selects the four-tendon trial;
-its parameter JSON sets the arm geometry, goal radius, and per-motor operating
-limit. The arm flow validates the workspace before W&B starts. Use
-`--workspace PATH` for a strict map match, `--resweep` to force new measurements,
-or `--edge-mm`, `--goal-mm`, `--holdout`, and `--sweep-workers 4` to prepare a
-new grid. Matching raw sweeps can be re-gridded. For new arms, preparation records
-72 sweep traces and measures 20 settled starts.
-See the [arm workspace guide](robots/conti/README.md#arbeitsraum-und-sweeps)
-for transfer rules and the measured limits.
+Auf diesem Workspace-Branch bleibt `train --arm` ohne Workspace-Schalter der
+Stable-Pfad mit getrennt gemessenen Zielen. Die Validation-Seite nutzt für
+`train --arm` standardmäßig den hier erzeugten Voxel-Workspace und erzeugt
+separate Split-Artefakte. Details und alte Viewer-Flags stehen in der
+[Conti-Übersicht](robots/conti/README.md#shortcuts).
 
 ## Setup
 
