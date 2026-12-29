@@ -3,7 +3,10 @@
 **Stand 29.12.2026 ·** Experimenteller Viermodulpfad `four_module_glass_trial`.
 Der Lauf prüft nur Ausführung, sicheren Export und Replay. Er misst weder
 Policyqualität noch Benchmarkleistung und ändert den Standard- oder
-Fünfmodulpfad nicht.
+Fünfmodulpfad nicht. Das ist ein Teilnachweis zu Issue-Etappe G, keine
+Abnahme: automatisierte C-Vergleiche mit derselben Policy, mehrere Seeds,
+Qualitätsvergleich sowie reale Gesamtdauer und Kosten des Vergleichslaufs
+fehlen.
 
 Der folgende G1-Bericht wurde aus dem Recovery-Snapshot übernommen. Die dort
 genannten Runner-, Profil- und Ergebnisdateien fehlen im aktuellen Clone und
@@ -153,9 +156,10 @@ gezielten Tests bestanden (`2/2`).
 Mit dem isolierten CPU-Warp-Paketpfad bestanden außerdem 48 modulare Backend-,
 Trainer- und Vast-Tests. Die vollständige Suite lief mit Python 3.12.14,
 NumPy 2.4.0, MuJoCo 3.4.0, MuJoCo-Warp 3.5.0 und Warp 1.11.0 auf CPU: 223
-Tests in 421,917 s, keine Fehler, fünf Skips wegen fehlender lokaler
-historischer Sweep-/Referenzdateien. Dies prüft keinen CUDA-Pfad. Die Logs
-liegen ignoriert unter `logs/conti/vast-issue27/`.
+Tests insgesamt, davon 218 bestanden und fünf übersprungen (421,917 s). Es
+gab keine Fehler; die Skips stammen von fehlenden lokalen historischen
+Sweep-/Referenzdateien. Dies prüft keinen CUDA-Pfad. Die Logs liegen ignoriert
+unter `logs/conti/vast-issue27/`.
 
 ## Reproduktion des CPU-Replays
 
@@ -170,4 +174,5 @@ cp -a logs/conti/vast-issue27/recovered-68745486/remote-logs/conti/20261229-1256
   --eval-only logs/conti/vast-issue27/cpu-replay/recheck-20261229-125644-modular-torch/checkpoint/policy.npz
 ```
 
-Für die vollständigen C1–C3-Befunde siehe [C-Übergabe](conti-vast-c-uebergabe.md).
+Für die vollständigen C1–C3-Befunde siehe [C-Übergabe](conti-vast-c-uebergabe.md)
+und [Issue #27](https://github.com/anton-seifert/LAMA_ITW/issues/27).
