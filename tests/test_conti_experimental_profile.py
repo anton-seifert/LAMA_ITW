@@ -49,6 +49,21 @@ class ExperimentalProfileTests(unittest.TestCase):
         self.assertIn("direct mj_step omits them", root.find(
             "./custom/text[@name='experimental_runtime']").get("data"))
 
+    def test_optional_boundary_imu_is_validated_and_keeps_tcp_first(self):
+        model, _, _ = make_model(imu_boundary=2)
+        self.assertEqual(model.nsensor, 4)
+        sensor_names = [mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_SENSOR, i)
+                        for i in range(model.nsensor)]
+        self.assertEqual(sensor_names, ["accel", "gyro", "accel_arm", "gyro_arm"])
+        tcp_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "tcp")
+        boundary_id = mujoco.mj_name2id(
+            model, mujoco.mjtObj.mjOBJ_SITE, "boundary_2_center")
+        self.assertEqual(model.sensor_objid.tolist(), [tcp_id, tcp_id, boundary_id, boundary_id])
+        for invalid in (0, 4, True, 1.5):
+            with self.subTest(imu_boundary=invalid):
+                with self.assertRaises(ValueError):
+                    make_model(imu_boundary=invalid)
+
     def test_axial_force_is_odd_and_piecewise_symmetric(self):
         model, data, profile = make_model()
         for extension in (0.0, 0.005, 0.009, 0.012, 0.0307):

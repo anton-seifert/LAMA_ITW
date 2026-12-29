@@ -129,7 +129,8 @@ def bending_restoring_moment(theta_rad: float, profile: ExperimentalProfile) -> 
         bending_nonlinear_moment(theta_rad, profile)
 
 
-def generate_profile_xml(profile: ExperimentalProfile | None = None) -> str:
+def generate_profile_xml(profile: ExperimentalProfile | None = None, *,
+                         imu_boundary: int | None = None) -> str:
     """Create honest MJCF with exact nominal length and both axial stops disabled.
 
     MuJoCo joint springs are linear. The custom text in MJCF documents that
@@ -159,7 +160,8 @@ def generate_profile_xml(profile: ExperimentalProfile | None = None) -> str:
         gravity_m_s2=list(profile.gravity_m_s2),
     )
     root = ET.fromstring(generate_xml(
-        generated, operating_limit_nm=profile.operating_limit_nm))
+        generated, imu_boundary=imu_boundary,
+        operating_limit_nm=profile.operating_limit_nm))
     for module in range(1, n + 1):
         element_length = profile.module_length_m / e
         for element in range(1, e + 1):
@@ -219,11 +221,16 @@ def _bind_coordinates(model: mujoco.MjModel, profile: ExperimentalProfile) -> No
         model.site(f"boundary_{index}_center").id for index in range(profile.module_count + 1))
 
 
-def make_model(profile_path: str | Path | None = None
+def make_model(profile_path: str | Path | None = None, *, imu_boundary: int | None = None
                ) -> tuple[mujoco.MjModel, mujoco.MjData, ExperimentalProfile]:
-    """Compile the experimental profile and bind coordinates for :func:`step`."""
+    """Compile the experimental profile and bind coordinates for :func:`step`.
+
+    ``imu_boundary`` optionally instruments one internal module boundary, counted
+    from the base. The TCP IMU remains first in the sensor contract.
+    """
     profile = load_profile(profile_path)
-    model = mujoco.MjModel.from_xml_string(generate_profile_xml(profile))
+    model = mujoco.MjModel.from_xml_string(
+        generate_profile_xml(profile, imu_boundary=imu_boundary))
     data = mujoco.MjData(model)
     _bind_coordinates(model, profile)
     slide_ids = [
