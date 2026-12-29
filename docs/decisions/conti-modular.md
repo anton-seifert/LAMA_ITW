@@ -17,12 +17,15 @@ sein. qpos/qvel/ctrl und vier Motoren bleiben unverändert. Die beobachteten
 
 Nach dem 3200-Welten-CUDA-Graph-Smoke wurde ein vollständiger 10-Mio.-PPO-Lauf
 auf CUDA ausgeführt. Er nutzte Seed 42, 1600 Welten, 25 Schritte pro Rollout
-und 250 Updates. Derselbe gespeicherte Checkpoint wurde auf CPU gegen dieselbe
-8-Fall-Testbank replayt; Erfolg, Timeout- und Floor-Flags stimmten überein,
-und die numerischen Trace-Abweichungen blieben klein (Einzelwerte im
-[G-Bericht](../experiments/conti-vast-g.md)). Damit ist der Ablauf für diese
-eine Konfiguration durchgelaufen. Das ist keine Policy-Freigabe und schließt
-weder das offene C2-Toleranz-Gate noch den Vergleich über mehrere Seeds.
+und 250 Updates. Derselbe gespeicherte Checkpoint wurde mit identischen
+Starts, Zielzellen und eingefrorener Normalisierung auf CPU-MuJoCo und
+Warp-CPU gegen alle acht Testzellen replayt. Beide Läufe werteten acht Fälle
+mit 1.152 Schritten aus; die exakten Episodenfelder stimmten überein und alle
+numerischen Replayabweichungen blieben innerhalb der vorab festgelegten
+Grenzen (Details im [G-Bericht](../experiments/conti-vast-g.md)). Damit ist
+die Replay-Parität für diese eine Konfiguration und diese beiden CPU-Backends
+bestanden. Das ist keine Policy-Freigabe und schließt weder das offene
+C2-Toleranz-Gate noch den Vergleich über mehrere Seeds.
 
 Die 10-Mio.-Zahl ist ein Transitionsbudget. Beim dokumentierten Lauf waren
 1600 Welten × 25 Vectorsteps = 40 000 Übergänge je Update, also 250 Updates.

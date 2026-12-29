@@ -140,18 +140,21 @@ Biege-Strafskalierung (Grad statt Radiant). Nach der Korrektur liefen ein
 weiterer 40k-Smoke und ein vollständiger Lauf mit 10.000.000 Transitions,
 1600 Welten, 25 Rollout-Schritten und Seed 42. Der gespeicherte Checkpoint
 wurde lokal auf CPU gegen dieselbe 8-Fall-Testbank replayt: 7/8 Erfolge,
-ein Timeout, kein Floor-Fehler. Beobachtungs-, Aktions- und TCP-Traces sind
-im [G-Bericht](../../docs/experiments/conti-vast-g.md) verglichen; der
-historische Remote-`final_eval` lief ebenfalls mit CPU MuJoCo und belegt daher
-keine Warp-zu-CPU-Parität. Das ist ein einzelner Simulationslauf, keine
-Freigabe der Policyqualität.
+ein Timeout, kein Floor-Fehler. Der 10M-Checkpoint wurde danach auf beiden
+CPU-Backends über alle acht gehaltenen Fälle geprüft: CPU-MuJoCo und Warp-CPU
+waren in den festgelegten numerischen Grenzen replay-parallel. Der Warp-CPU-
+Lauf dauerte rund 36 Minuten. Details, Fallzahlen und Grenzen stehen im
+[G-Bericht](../../docs/experiments/conti-vast-g.md). Es bleibt ein einzelner
+Simulationslauf, keine CUDA-Messung und keine Freigabe der Policyqualität.
 
 `conti-modular-compare` führt einen festen Mehrseedvergleich aus. Er benutzt
 für alle Seeds dieselbe checksum-gebundene Bank, vergleicht Qualitätsmetriken,
 Laufzeit und optionale belegte Tarife und replayt jeden Checkpoint auf den
-ausgewählten Physikbackends. Das Replay-Paritätsgate ist separat von der
-Policyqualität. `--test-episodes N` begrenzt nur die Replay-Testfälle für
-einen lokalen Smoke; ohne Flag werden alle gespeicherten Testfälle verwendet.
+ausgewählten Physikbackends. Es prüft, dass angeforderte, gemeldete und
+gespeicherte Episodenzahlen pro Replay übereinstimmen. Das Replay-Paritätsgate
+ist separat von der Policyqualität. `--test-episodes N` begrenzt nur die
+Replay-Testfälle für einen lokalen Smoke; ohne Flag werden alle gespeicherten
+Testfälle verwendet.
 
 ```bash
 conti-modular-compare \

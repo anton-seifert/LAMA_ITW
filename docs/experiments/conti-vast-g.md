@@ -1,12 +1,15 @@
 # Issue #27 · G: CUDA Warp/Torch-PPO-Smoke
 
 **Stand 29.12.2026 ·** Experimenteller Viermodulpfad `four_module_glass_trial`.
-Der einzelne entfernte 10M-Lauf prüfte Ausführung, Export und Replay. Er misst
-weder Mehrseed-Policyqualität noch den Preis eines späteren Vergleichslaufs
-und ändert den Standard- oder Fünfmodulpfad nicht. Für Issue-Etappe G gibt es
-jetzt außerdem `conti-modular-compare`: ein festes Mehrseed-/Backend-Matrix-
-Protokoll für gemeinsame Testbank, Qualität, Laufzeit, optionale Tarife und
-Replay-Parität. Der lokale Kurzlauf dazu wird im Abschnitt „G3“ protokolliert.
+Der einzelne entfernte 10M-Lauf prüfte Ausführung, Export und Replay. Der
+gespeicherte Gewinner wurde nachträglich vollständig über alle acht gehaltenen
+Testfälle zwischen CPU-MuJoCo und Warp-CPU verglichen; diese Replay-Parität
+bestand. Der Lauf misst weiterhin weder Mehrseed-Policyqualität noch den Preis
+eines späteren Vergleichslaufs und ändert den Standard- oder Fünfmodulpfad
+nicht. Für Issue-Etappe G gibt es außerdem `conti-modular-compare`: ein festes
+Mehrseed-/Backend-Matrix-Protokoll für gemeinsame Testbank, Qualität,
+Laufzeit, optionale Tarife und Replay-Parität. Der Kurzlauf dazu wird im
+Abschnitt „G3“ protokolliert.
 
 Der folgende G1-Bericht wurde aus dem Recovery-Snapshot übernommen. Die dort
 genannten Runner-, Profil- und Ergebnisdateien fehlen im aktuellen Clone und
@@ -194,6 +197,117 @@ Report und Run-Bundles sind ignoriert und nur lokal vorhanden. Eine
 vollständige Mehrseed-Auswertung mit festgelegtem Trainingsbudget, kompletter
 Testbank und aktuellen, belegten Tarifen steht weiter aus.
 
+## G4 · Vollständiger 8-Fall-Backendvergleich des 10M-Checkpoints
+
+Der gespeicherte Gewinner `20261229-125644-modular-torch` wurde mit derselben
+`checkpoint/policy.npz`, eingefrorenen Normalisierungsstatistiken und
+`results/goal_bank.npz` je einmal auf CPU-MuJoCo und Warp-CPU ausgewertet.
+Beide Läufe verwendeten getrennte Kopien des Run-Ordners und schrieben Reports
+außerhalb dieser Kopien. Vor und nach der Auswertung stimmten alle zehn Dateien
+des Run-Manifests mit SHA-256 überein; Policy- und Bank-Hashes waren in beiden
+Kopien identisch zum Original (`ae69552de31c3577bcf7fe959e6828a529785fbc782fe345b6c69506465f9ceb` bzw.
+`75eab3f2d0270b30bc88f222620e899e50e655d0c73d38df7cb50b41593c0104`).
+
+Alle drei Zählstellen meldeten für beide Backends genau acht Episoden:
+`evaluation_test_episodes`, `metrics.episodes` und die Episodezeilen.
+Jeder Replay enthielt 1.152 Policyaktionen. Startindizes
+`[21, 14, 4, 21, 20, 13, 0, 5]`, Zielzellen, Episode-Offsets,
+Episodeindizes und Done-Flags waren arraygleich. Damit wurde der im G3-Smoke
+absichtlich auf einen Fall begrenzte Replay hier vollständig ausgeführt.
+
+| Testmetrik | CPU-MuJoCo | Warp-CPU |
+| --- | ---: | ---: |
+| Erfolg | 7/8 (87,5 %) | 7/8 (87,5 %) |
+| Floor-Fehler / Timeout | 0/8 / 1/8 | 0/8 / 1/8 |
+| mittlerer Endfehler | 8,024627 mm | 8,024654 mm |
+| p90 Endfehler | 10,922360 mm | 10,922408 mm |
+| mittlerer Return | 18,836790 | 18,836780 |
+| mittlere `effort_nm2_step_sum` | 0,004959459 | 0,004959464 |
+| mittlere Peak-Biegung | 5,056533° | 5,056489° |
+
+Die vorab festgelegten numerischen Grenzen blieben unverändert. Alle Felder
+lagen darin; die größte Differenz war bei Beobachtungen `1,6111e-4` (Grenze
+`3e-4`). Aktion: `1,8284e-5` (Grenze `3e-4`), Reward: `1,9074e-6`, TCP:
+`1,6764e-7 m` (Grenze `1e-5 m`), Ziel: exakt gleich und Abstand:
+`2,0396e-7 m` (Grenze `1e-5 m`). Das Replay-Paritätsgate ist für diesen
+Checkpoint und diese CPU-Backends bestanden. Der Warp-CPU-Lauf benötigte rund
+36 Minuten; die CUDA-Treiberwarnung beim Start wurde gefolgt von erfolgreicher
+Warp-CPU-Initialisierung. Es gab keine neue Miete. Dies ist kein CUDA-Replay,
+keine Mehrseedmessung und keine Policy- oder Hardwarefreigabe.
+
+Die vollständigen Zahlen und Hashes stehen im nur lokal vorhandenen,
+ignorierten `logs/conti/vast-issue27/astra-review-8case-3e760e5/comparison.json`.
+Beide Läufe sind mit denselben getrennten Eingabekopien reproduzierbar:
+
+```bash
+RUN=logs/conti/vast-issue27/astra-review-8case-3e760e5
+PYTHON=/tmp/conti-issue27-warp-venv/bin/python
+PYTHONPATH=/home/ant/Coding/LAMA_ITW-vast27:/home/ant/Coding/LAMA_ITW/.venv/lib/python3.12/site-packages
+env PYTHONPATH="$PYTHONPATH" CUDA_VISIBLE_DEVICES= "$PYTHON" -m robots.conti.modular_train \
+  --eval-only "$RUN/inputs/mujoco-cpu/20261229-125644-modular-torch/checkpoint/policy.npz" \
+  --device cpu --physics-backend mujoco-cpu --eval-output-dir "$RUN/reports/mujoco-cpu"
+env PYTHONPATH="$PYTHONPATH" CUDA_VISIBLE_DEVICES= "$PYTHON" -m robots.conti.modular_train \
+  --eval-only "$RUN/inputs/warp-cpu/20261229-125644-modular-torch/checkpoint/policy.npz" \
+  --device cpu --physics-backend warp --eval-output-dir "$RUN/reports/warp-cpu"
+```
+
+Der Vergleichsrunner prüft inzwischen nach jedem Backendlauf, dass
+angeforderte, gemeldete und gespeicherte Episodenzahlen übereinstimmen. Ein
+explizites `--test-episodes 1` bleibt ein Kurztest und wird als solcher
+ausgewiesen.
+
+## G5 · Plan für die bestehende 500-Fälle-Stufung
+
+Dies ist ein Integrationsplan; Trainingsmethodik und Auswahlkriterien wurden
+nicht geändert. Der normale Conti-Pfad hat bereits die physikgebundene
+Suite-Prüfung in `test_set`, den Checkpoint-Evaluator und die Berichte aus
+`testing`. Der dokumentierte Stufenablauf sieht je Validierung 20 feste und
+20 wechselnde Fälle, danach drei Kandidaten auf denselben 100 separaten
+Fällen und zuletzt den 500-Fall-Test nur für den Gewinner vor. Die aktuelle
+modulare Implementierung führt diesen Ablauf noch nicht aus: Sie hat eine
+feste `GoalBank` mit acht Validierungs- und acht Testzellen und speichert je
+Checkpoint den besten Stand nach Erfolg und Endfehler.
+
+Die vorhandene `test_cases_v2.json` darf nicht direkt für
+`four_module_glass_trial` verwendet werden. `test_set.load_cases` prüft den
+effektiven XML-Hash; das nominale Modell und das Viermodulprofil haben andere
+Physik. Die nominale Suite enthält 130 Fälle aus Trainingsgeometrie, 54 mit
+kürzerem Start-Ziel-Weg und 316 außerhalb des Trainingssektors. Diese Zahlen
+beschreiben keine Abdeckung des Viermodulprofils. Dafür braucht es eine neu
+gemessene, checksum-gebundene Suite mit dokumentierten, modellgerecht
+erreichbaren Gruppen. Die 500 Ziele bleiben vom Training, beiden
+Validierungsgruppen und der 100-Fall-Auswahl disjunkt.
+
+Der kleinste kompatible Entwurf ist:
+
+1. Die bestehende Suite-Metadaten- und Integritätsprüfung wiederverwenden:
+   Suiteversion, Profil/XML-Hash, Fall-ID, Seed, Fallgruppe und getrennte
+   Partitionen in einem festen Artefakt speichern. Für den modularen
+   Evaluator wird ein Adapter ergänzt, der diese gemessenen Paare in
+   `GoalBank`-Starts/Ziele überträgt und auf CPU-MuJoCo sowie Warp jeweils
+   denselben Fallindex und Start setzt.
+2. Den Validierungspfad mit dem vorhandenen Fall-Evaluator-Prinzip erweitern:
+   pro geplantem Intervall dieselben 20 festen plus 20 deterministisch
+   wechselnden Fälle ausführen, alle Episoden und fehlgeschlagenen Resets
+   zählen und die Normalisierung nur lesen. Keine dieser Fälle darf in der
+   100er- oder 500er-Partition vorkommen.
+3. Die drei Checkpoint-Bundles einschließlich Policy, Normalisierung,
+   Config, Profil/XML und Manifest sichern. Die Top drei auf derselben
+   separaten 100-Fall-Suite mit identischer Metrikaggregation vergleichen.
+4. Den Gewinner genau einmal auf 500 gehaltenen Fällen auswerten. Die
+   bestehenden Kennzahlen zu Erfolg, Kollision, Trackingfehler, Hold,
+   Aufwand und Resetfehlern verwenden; die 500er-Quote enthält fehlgeschlagene
+   Resets im Nenner und beeinflusst weder Training noch Checkpoint-Ranking.
+
+`testing.evaluate_case` ist nicht unverändert einsetzbar, weil es den
+SB3-`VecNormalize`-Pfad und `RobotWorldEnv` erwartet; der modulare Trainer
+besitzt eigene Reset-/Step-Adapter und eine eingebettete Normalisierung.
+Wiederverwendbar sind deshalb vor allem Fall- und Manifestvertrag sowie
+Berichtssemantik. Vor einer Umsetzung sollte ein Prototyp zuerst einen
+einzelnen modularen Fall identisch über beide Backends laden, dann die
+Disjunktheit aller fünf Partitionen maschinell prüfen. Erst danach wäre eine
+Änderung am modularen Trainingsworkflow zu planen.
+
 ## Nachlauf-Regressionsprüfungen
 
 Zwei zuvor beobachtete Suite-Fehler wurden behoben: `arm_check.stress()` gibt
@@ -202,19 +316,21 @@ Checkpoint-Reload-Test lädt Stable-Baselines3 auf CPU, damit er nicht von der
 lokalen GTX 980 Ti mit nicht unterstützter Compute Capability abhängt. Beide
 gezielten Tests bestanden (`2/2`).
 
-Mit dem isolierten CPU-Warp-Paketpfad bestanden 55 gezielte Modular-, Trainer-,
-Vast- und Trajektorientests. Die vollständige Suite lief mit Python 3.12.14,
-NumPy 2.4.0, MuJoCo 3.4.0, MuJoCo-Warp 3.5.0 und Warp 1.11.0 auf CPU: 231
-Tests insgesamt, 226 bestanden und fünf übersprungen (447,763 s). Es gab
-keine Fehler. Vier Skips betreffen nicht vorhandene lokale Sweep-/XML-Artefakte;
-ein Skip benötigt `CONTINUM_REFERENCE_ROOT` für externe historische Traces.
-Dies prüft keinen CUDA-Pfad. Die Logs liegen ignoriert unter
-`logs/conti/vast-issue27/`.
+Der Count-Guard bestand die gezielte Vergleichsdatei mit 5/5 Tests. Die
+vollständige Suite lief mit Python 3.12.14, NumPy 2.4.0, MuJoCo 3.4.0,
+MuJoCo-Warp 3.5.0 und Warp 1.11.0 auf CPU: 232 Tests insgesamt, 227 bestanden
+und fünf übersprungen (423,916 s). Es gab keine Fehler. Vier Skips betreffen
+nicht vorhandene lokale Sweep-/XML-Artefakte; ein Skip benötigt
+`CONTINUM_REFERENCE_ROOT` für externe historische Traces. Dies prüft keinen
+CUDA-Pfad. Das vollständige Log liegt ignoriert unter
+`logs/conti/vast-issue27/review-full-suite-g4.log`.
 
-## Reproduktion des CPU-Replays
+## Historische Reproduktion des CPU-MuJoCo-Replays
 
-Das Remote-Bundle bleibt unverändert. Für eine erneute lokale Auswertung zuerst
-eine separate Kopie anlegen und dann `eval-only` ausführen:
+Das Remote-Bundle bleibt unverändert. Dieser ältere Einzellauf verwendet nur
+CPU-MuJoCo; für den vollständigen CPU-MuJoCo/Warp-CPU-Vergleich gilt G4. Für
+eine erneute lokale Auswertung zuerst eine separate Kopie anlegen und dann
+`eval-only` ausführen:
 
 ```bash
 cp -a logs/conti/vast-issue27/recovered-68745486/remote-logs/conti/20261229-125644-modular-torch \

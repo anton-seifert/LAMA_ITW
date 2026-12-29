@@ -130,6 +130,24 @@ def _validate_test_episode_limit(value: int | None, available: int) -> int:
     return value
 
 
+def _validated_evaluation_episode_count(evaluation: dict, expected: int) -> int:
+    """Reject a replay report that silently contains fewer than the requested cases."""
+    metrics = evaluation.get("metrics")
+    rows = evaluation.get("episodes")
+    counts = {
+        "evaluation_test_episodes": evaluation.get("evaluation_test_episodes"),
+        "metrics.episodes": metrics.get("episodes") if isinstance(metrics, dict) else None,
+        "episode rows": len(rows) if isinstance(rows, list) else None,
+    }
+    mismatches = {name: count for name, count in counts.items() if count != expected}
+    if mismatches:
+        details = ", ".join(f"{name}={count!r}" for name, count in mismatches.items())
+        raise RuntimeError(
+            f"Backend replay evaluated {details}; expected exactly {expected} test episodes."
+        )
+    return expected
+
+
 def run_comparison(*, config_path: Path | None, bank_path: Path, seeds: tuple[int, ...],
                    train_backends: tuple[str, ...], replay_backends: tuple[str, ...],
                    output_dir: Path, total_timesteps: int | None = None,
@@ -223,6 +241,7 @@ def run_comparison(*, config_path: Path | None, bank_path: Path, seeds: tuple[in
                 )
                 replay_wall_s = time.perf_counter() - replay_started
                 evaluation = json.loads((result_dir / "final_eval.json").read_text(encoding="utf-8"))
+                evaluated_episodes = _validated_evaluation_episode_count(evaluation, test_episodes)
                 metrics = evaluation["metrics"]
                 rate = rates.get(replay_backend)
                 replay_row = {
@@ -230,6 +249,7 @@ def run_comparison(*, config_path: Path | None, bank_path: Path, seeds: tuple[in
                     "seed": seed,
                     "training_backend": train_backend,
                     "replay_backend": replay_backend,
+                    "evaluation_test_episodes": evaluated_episodes,
                     "metrics": metrics,
                     "replay_wall_s": float(replay_wall_s),
                     "replay_sha256": _sha256(result_dir / "replay.npz"),

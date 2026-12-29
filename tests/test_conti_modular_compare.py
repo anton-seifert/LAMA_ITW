@@ -8,6 +8,7 @@ from robots.conti.modular_compare import (
     _aggregate,
     _parse_hourly_rates,
     _validate_test_episode_limit,
+    _validated_evaluation_episode_count,
     compare_replays,
 )
 
@@ -70,6 +71,25 @@ class ModularCompareTests(unittest.TestCase):
         for value in (0, 9, True, 1.5):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "between 1"):
                 _validate_test_episode_limit(value, 8)
+
+    def test_comparison_rejects_evaluation_reports_with_shortened_episode_counts(self):
+        evaluation = {
+            "evaluation_test_episodes": 8,
+            "metrics": {"episodes": 8},
+            "episodes": [{"case": index} for index in range(8)],
+        }
+        self.assertEqual(_validated_evaluation_episode_count(evaluation, 8), 8)
+        for field in ("evaluation_test_episodes", "metrics", "episodes"):
+            candidate = {**evaluation, "metrics": dict(evaluation["metrics"]),
+                         "episodes": list(evaluation["episodes"])}
+            if field == "metrics":
+                candidate["metrics"]["episodes"] = 1
+            elif field == "episodes":
+                candidate["episodes"] = candidate["episodes"][:1]
+            else:
+                candidate[field] = 1
+            with self.subTest(field=field), self.assertRaisesRegex(RuntimeError, "expected exactly 8"):
+                _validated_evaluation_episode_count(candidate, 8)
 
 
 if __name__ == "__main__":

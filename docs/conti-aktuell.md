@@ -5,9 +5,12 @@
 Cross-Backend-Abweichung nur. C2 scheitert weiter an qvel und Sensoren;
 D bleibt blockiert.
 
-Der vorhandene RTX-4090-Run mit 10M Transitionen ist lokal gesichert. Sein
-Remote-`final_eval` und späterer Replay liefen beide mit CPU MuJoCo; das ist
-kein Warp/CPU-Paritätsbeleg. Der Host ist gestoppt; keine neue Miete.
+Der vorhandene RTX-4090-Run mit 10M Transitionen ist lokal gesichert. Der
+gespeicherte Gewinner wurde mit identischen Starts und Normalisierung auf
+CPU-MuJoCo und Warp-CPU über alle acht gehaltenen Fälle geprüft. Beide
+werteten acht Episoden und 1.152 Aktionen aus; alle Replayfelder bestanden
+das feste CPU-Paritätsgate. Der Warp-CPU-Lauf dauerte rund 36 Minuten. Der
+Host ist gestoppt; es gab keine neue Miete.
 
 | Etappe | Stand |
 | --- | --- |
@@ -17,16 +20,17 @@ kein Warp/CPU-Paritätsbeleg. Der Host ist gestoppt; keine neue Miete.
 | D | CPU/Warp-Backends und Regressionen vorhanden; Abnahme wegen C2 offen. |
 | E | Torch-Batchadapter, selektiver Reset und CPU/Warp-Vertrag getestet. |
 | F | 10M-Custom-PPO und CPU-Replay, ein Seed; SB3-/PPO-Vergleich offen. Neue Runs erfassen Revision und Quellbaumhash. |
-| G | Vergleichsrunner und 2-Seed-Smoke integriert; Vollvergleich/Testbank/Kosten offen. 4/4 Replay-Gates bestanden. |
+| G | 10M-Gewinner über alle acht Testfälle CPU-MuJoCo gegen Warp-CPU geprüft; Replay-Parität bestanden. Vergleichsrunner prüft Episodenzahlen. Mehrseed-Training und belegte Kosten offen; Plan für 20+20, Top 3/100 und 500 dokumentiert. |
 | H | Optionaler Viermodul-/CUDA-Graph-Smoke; keine Policyfreigabe. |
 
-**Tests:** gezielt 55/55; voll 231 gesamt, 226 bestanden, 5 übersprungen
-(447,763 s), keine Fehler. Vier Skips benötigen fehlende Sweep-/XML-Artefakte,
-einer `CONTINUM_REFERENCE_ROOT`. Log liegt lokal unter
-`logs/conti/vast-issue27/review-full-suite-final.log`.
+**Tests:** gezielter Vergleich 5/5; voll 232 gesamt, 227 bestanden,
+5 übersprungen (423,916 s), keine Fehler. Vier Skips benötigen fehlende
+Sweep-/XML-Artefakte, einer `CONTINUM_REFERENCE_ROOT`. Log liegt lokal unter
+`logs/conti/vast-issue27/review-full-suite-g4.log`.
 
-**Nächster Schritt:** Astra prüft den lokalen Commit und die Etappenbewertung;
-danach die C-Active-Set-Abweichung untersuchen. Kein Push oder Merge.
+**Nächster Schritt:** Astra prüft den lokalen Commit und die aktualisierte
+Etappenbewertung; danach die C-Active-Set-Abweichung untersuchen. Kein Push
+oder Merge.
 
 [C1–C3](experiments/conti-vast-c-uebergabe.md) ·
 [G](experiments/conti-vast-g.md) ·
