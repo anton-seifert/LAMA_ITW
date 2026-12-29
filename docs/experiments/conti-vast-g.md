@@ -1,12 +1,12 @@
 # Issue #27 · G: CUDA Warp/Torch-PPO-Smoke
 
 **Stand 29.12.2026 ·** Experimenteller Viermodulpfad `four_module_glass_trial`.
-Der Lauf prüft nur Ausführung, sicheren Export und Replay. Er misst weder
-Policyqualität noch Benchmarkleistung und ändert den Standard- oder
-Fünfmodulpfad nicht. Das ist ein Teilnachweis zu Issue-Etappe G, keine
-Abnahme: automatisierte C-Vergleiche mit derselben Policy, mehrere Seeds,
-Qualitätsvergleich sowie reale Gesamtdauer und Kosten des Vergleichslaufs
-fehlen.
+Der einzelne entfernte 10M-Lauf prüfte Ausführung, Export und Replay. Er misst
+weder Mehrseed-Policyqualität noch den Preis eines späteren Vergleichslaufs
+und ändert den Standard- oder Fünfmodulpfad nicht. Für Issue-Etappe G gibt es
+jetzt außerdem `conti-modular-compare`: ein festes Mehrseed-/Backend-Matrix-
+Protokoll für gemeinsame Testbank, Qualität, Laufzeit, optionale Tarife und
+Replay-Parität. Der lokale Kurzlauf dazu wird im Abschnitt „G3“ protokolliert.
 
 Der folgende G1-Bericht wurde aus dem Recovery-Snapshot übernommen. Die dort
 genannten Runner-, Profil- und Ergebnisdateien fehlen im aktuellen Clone und
@@ -96,9 +96,13 @@ nicht in dieser Run-Config.
 
 Die PPO-Zeit stammt aus `tracking/run.jsonl`; sie ist keine vollständige
 Instanzlaufzeit oder Abrechnung. Die Testbank enthielt acht getrennte,
-gemessene Zielzellen:
+gemessene Zielzellen. Der gespeicherte `final_eval` lief im damaligen Runner
+über die CPU-MuJoCo-Umgebung; die Policy war mit dem Warp-CUDA-Backend
+trainiert. Das anschließende lokale Replay verwendete dieselbe Testbank und
+ebenfalls CPU MuJoCo. Der gesicherte Quelloverlay enthält `modular_train.py`
+aus `22ab093`; dort erstellt `_evaluate` standardmäßig `ModularTorchEnv`:
 
-| Testmetrik | Warp-Lauf | CPU-Replay |
+| Testmetrik | Remote `final_eval` (CPU MuJoCo) | lokales Replay (CPU MuJoCo) |
 | --- | ---: | ---: |
 | Erfolg | 7/8 (87,5 %) | 7/8 (87,5 %) |
 | Floor-Fehler / Timeout | 0/8 / 1/8 | 0/8 / 1/8 |
@@ -111,7 +115,7 @@ gemessene Zielzellen:
 Für den CPU-Replay wurde `checkpoint/policy.npz` mit `--device cpu --eval-only`
 geladen und auf derselben Checkpoint- und Testbank ausgewertet. Das Replay
 umfasste 1152 Zeilen aus acht Episoden. Der maximale Absolutunterschied
-zwischen remote gespeichertem Warp-Replay und lokalem CPU-Replay war:
+zwischen remote gespeichertem `final_eval`-Trace und lokalem CPU-Replay war:
 
 | Trace | Max. Absolutunterschied |
 | --- | ---: |
@@ -124,8 +128,10 @@ zwischen remote gespeichertem Warp-Replay und lokalem CPU-Replay war:
 | Zielabstand | 8,8476e-9 m |
 
 Goal-Zellen, Startindizes, Episode-Offsets und Done-Flags waren arraygleich.
-Es war keine Abnahmetoleranz für diesen Tracevergleich vorab definiert; die
-Werte sind deshalb Beobachtungen und kein formales Cross-Backend-Gate.
+Die Trace-Differenz ist damit ein CPU-MuJoCo-zu-CPU-MuJoCo-Vergleich. Sie
+belegt keine Warp-zu-CPU-Replay-Parität. Es war zudem keine Abnahmetoleranz
+für diesen Tracevergleich vorab definiert; die Werte sind Beobachtungen und
+kein formales Gate.
 
 Der Run-Konfigurationsdatensatz enthält `code_revision=null`. Das separat
 gesicherte Upload-Overlay hat SHA-256
@@ -143,7 +149,50 @@ isolierter Preis dieses Trainings.
 
 Der Lauf ist ein einzelner Seed mit acht gemessenen Testzellen. Er schließt
 weder Mehrseed-Vergleiche noch Benchmarkkosten, Robustheit oder Policyqualität
-ab. Die vorherige C2-Toleranzabweichung bleibt offen.
+ab. Die C2-Toleranzabweichung bleibt offen.
+
+## G3 · Automatisierter lokaler Backendvergleich
+
+`python -m robots.conti.modular_compare` trainiert für jeden angegebenen Seed
+und Trainingsbackend einen eigenen Checkpoint, wertet ihn auf derselben
+gemessenen Testbank mit jedem Replaybackend aus und schreibt `comparison.json`.
+Der Bericht trennt Erfolgs-/Fehlermetriken, Laufzeit und Transitionen/s von
+einem festen numerischen Replay-Paritätsgate. Kosten bleiben `null`, solange
+kein belegter all-in-Stundensatz angegeben wird; angegebene Tarife ergeben
+eine Schätzung aus Laufzeit, keine Rechnung. Die Runs protokollieren Git-
+Revision, Dirty-Status und SHA-256 des Quellbaums.
+
+Reproduktion des lokalen kleinen Vergleichs (32 PPO-Transitionen je Seed und
+Trainingsbackend, ein Replay-Fall aus derselben gespeicherten Testbank; keine
+Remote-Instanz):
+
+```bash
+env PYTHONPATH=/home/ant/Coding/LAMA_ITW-vast27:/home/ant/Coding/LAMA_ITW/.venv/lib/python3.12/site-packages \
+  CUDA_VISIBLE_DEVICES= /tmp/conti-issue27-warp-venv/bin/python -m robots.conti.modular_compare \
+  --bank logs/conti/vast-issue27/recovered-68745486/remote-logs/conti/20261229-125644-modular-torch/results/goal_bank.npz \
+  --seeds 41 43 --train-backends mujoco-cpu warp-cpu \
+  --replay-backends mujoco-cpu warp-cpu --total-timesteps 32 \
+  --num-envs 2 --n-steps 8 --batch-size 8 --max-episode-steps 10 \
+  --test-episodes 1 \
+  --output-dir logs/conti/vast-issue27/g-multiseed-local-smoke-final-v2
+```
+
+Der Lauf ergab vier Trainingsruns, acht Replays und vier CPU-MuJoCo-zu-Warp-
+CPU-Paritätsvergleiche; alle vier bestanden bei unveränderten Metadaten und
+festen numerischen Limits. Der größte Beobachtungsunterschied war
+6,96e-5 (Grenze 3e-4), der größte TCP-Unterschied 8,94e-8 m (Grenze 1e-5).
+Pro Training wurden 32 Transitionen verwendet. Die gemessene Rate lag bei
+9,09/11,71 Transitionen/s für MuJoCo CPU und 1,03/1,03 für Warp CPU. Die
+Kostenfelder sind `null`, weil kein belegter Tarif vorlag. Jeder Replay
+enthielt genau einen der acht gespeicherten Testfälle; alle Runs hatten 0/1
+Erfolge und 1/1 Timeouts. Diese Smoke-Metriken sind keine Policyaussage.
+
+Alle vier Run-Configs protokollieren Revision `eab5a2a`, `code_dirty=true`
+und denselben Quellbaum-Hash
+`9de830b7ec3c1d66915ac785813e6b9a085de03113220887074ce56b42383e5c`.
+Report und Run-Bundles sind ignoriert und nur lokal vorhanden. Eine
+vollständige Mehrseed-Auswertung mit festgelegtem Trainingsbudget, kompletter
+Testbank und aktuellen, belegten Tarifen steht weiter aus.
 
 ## Nachlauf-Regressionsprüfungen
 
@@ -153,13 +202,14 @@ Checkpoint-Reload-Test lädt Stable-Baselines3 auf CPU, damit er nicht von der
 lokalen GTX 980 Ti mit nicht unterstützter Compute Capability abhängt. Beide
 gezielten Tests bestanden (`2/2`).
 
-Mit dem isolierten CPU-Warp-Paketpfad bestanden außerdem 48 modulare Backend-,
-Trainer- und Vast-Tests. Die vollständige Suite lief mit Python 3.12.14,
-NumPy 2.4.0, MuJoCo 3.4.0, MuJoCo-Warp 3.5.0 und Warp 1.11.0 auf CPU: 223
-Tests insgesamt, davon 218 bestanden und fünf übersprungen (421,917 s). Es
-gab keine Fehler; die Skips stammen von fehlenden lokalen historischen
-Sweep-/Referenzdateien. Dies prüft keinen CUDA-Pfad. Die Logs liegen ignoriert
-unter `logs/conti/vast-issue27/`.
+Mit dem isolierten CPU-Warp-Paketpfad bestanden 55 gezielte Modular-, Trainer-,
+Vast- und Trajektorientests. Die vollständige Suite lief mit Python 3.12.14,
+NumPy 2.4.0, MuJoCo 3.4.0, MuJoCo-Warp 3.5.0 und Warp 1.11.0 auf CPU: 231
+Tests insgesamt, 226 bestanden und fünf übersprungen (447,763 s). Es gab
+keine Fehler. Vier Skips betreffen nicht vorhandene lokale Sweep-/XML-Artefakte;
+ein Skip benötigt `CONTINUM_REFERENCE_ROOT` für externe historische Traces.
+Dies prüft keinen CUDA-Pfad. Die Logs liegen ignoriert unter
+`logs/conti/vast-issue27/`.
 
 ## Reproduktion des CPU-Replays
 

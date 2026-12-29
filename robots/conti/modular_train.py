@@ -18,6 +18,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import re
 import random
 import subprocess
 import time
@@ -31,6 +32,7 @@ from torch.distributions import Normal
 from robots.conti import modular_profile
 from robots.conti.modular_torch_config import load_config, resolve_profile_path, validate_config
 from robots.conti.modular_torch_env import (
+    GoalBank,
     ModularTorchEnv,
     ModularVectorEnv,
     WarpTorchVectorEnv,
@@ -219,7 +221,13 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _git_revision() -> str | None:
+def _git_revision(override: str | None = None) -> str | None:
+    supplied = override or os.environ.get("LAMA_CODE_REVISION")
+    if supplied:
+        value = supplied.strip()
+        if not re.fullmatch(r"[0-9a-fA-F]{7,64}", value):
+            raise ValueError("code revision must be a 7–64 character hexadecimal commit id.")
+        return value.lower()
     repo = Path(__file__).resolve().parents[2]
     try:
         result = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo,
@@ -227,6 +235,37 @@ def _git_revision() -> str | None:
     except (OSError, subprocess.CalledProcessError):
         return None
     return result.stdout.strip()
+
+
+def _git_dirty() -> bool | None:
+    repo = Path(__file__).resolve().parents[2]
+    try:
+        result = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"],
+                                cwd=repo, check=True, capture_output=True, text=True)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return bool(result.stdout.strip())
+
+
+def _source_tree_sha256() -> str:
+    """Hash packaged Conti Python, JSON, XML, and MJCF sources in path order."""
+    repo = Path(__file__).resolve().parents[2]
+    package = repo / "robots" / "conti"
+    suffixes = {".py", ".json", ".xml", ".mjcf"}
+    paths = sorted(
+        path for path in package.rglob("*")
+        if path.is_file() and path.suffix.lower() in suffixes
+        and "__pycache__" not in path.parts
+    )
+    digest = hashlib.sha256()
+    for path in paths:
+        relative = path.relative_to(repo).as_posix().encode("utf-8")
+        digest.update(len(relative).to_bytes(4, "big"))
+        digest.update(relative)
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+    return digest.hexdigest()
 
 
 def _save_policy(path: Path, model: ActorCritic, normalizer: RunningNormalizer,
@@ -353,8 +392,9 @@ def _policy_value(model: ActorCritic, observations, device: torch.device):
 
 def _evaluate(model: ActorCritic, normalizer: RunningNormalizer, physics_model, profile,
               config: dict, bank, split: str, device: torch.device, seed: int,
-              *, collect_replay: bool = False) -> tuple[dict, dict | None]:
-    env = ModularTorchEnv(physics_model, profile, config, bank, seed=seed, split=split)
+              *, collect_replay: bool = False, env_override=None) -> tuple[dict, dict | None]:
+    env = env_override or ModularTorchEnv(physics_model, profile, config, bank,
+                                          seed=seed, split=split)
     episode_rows = []
     replay_observations = []
     replay_actions = []
@@ -460,6 +500,59 @@ def _evaluate(model: ActorCritic, normalizer: RunningNormalizer, physics_model, 
             "goal_cells_are_disjoint_from_training": np.asarray(split != "train", dtype=np.bool_),
         }
     return {"metrics": metrics, "episodes": episode_rows}, replay
+
+
+class _WarpScalarEvaluationEnv:
+    """One-world scalar adapter so CPU and Warp use identical evaluation cases."""
+
+    def __init__(self, vector_env: WarpTorchVectorEnv):
+        if vector_env.num_envs != 1:
+            raise ValueError("Deterministic Warp evaluation requires exactly one world.")
+        self.vector = vector_env
+        self._split_poses = vector_env._split_poses
+        self._valid_starts = vector_env._valid_starts
+
+    @staticmethod
+    def _numpy(value):
+        return value[0].detach().cpu().numpy().copy()
+
+    def reset(self, *, seed: int | None = None, options: dict | None = None):
+        if options is None or "start_index" not in options or "target_index" not in options:
+            raise ValueError("Warp evaluation reset requires an explicit measured start/goal pair.")
+        observation = self.vector.reset_pair(
+            int(options["start_index"]), int(options["target_index"]), seed=seed)
+        return observation.detach().cpu().numpy().copy(), {}
+
+    def step(self, action):
+        actions = torch.as_tensor(np.asarray(action, dtype=np.float32)[None, :],
+                                  dtype=torch.float32, device=self.vector.device)
+        next_obs, rewards, terminated, truncated, infos, terminal_obs = self.vector.step_torch(actions)
+        ended = bool((terminated[0] | truncated[0]).item())
+        if ended:
+            info = dict(infos[0])
+        else:
+            last = self.vector.last_step
+            info = {
+                "tcp_m": self._numpy(last["tcp_m"]),
+                "target_m": self._numpy(last["target_m"]),
+                "distance_m": float(last["distance_m"][0].item()),
+                "module_bend_deg": self._numpy(last["module_bend_deg"]),
+                "reward_components": {
+                    name: float(value[0].item())
+                    for name, value in last["reward_components"].items()
+                },
+                "is_success": False,
+                "floor_crash": False,
+                "hold_steps": int(self.vector._hold_steps[0].item()),
+            }
+        torque = (np.clip(np.asarray(action, dtype=np.float32), -1.0, 1.0) + 1.0)
+        torque *= 0.5 * self.vector.action_limit_nm
+        ctrlrange = np.asarray(self.vector.model.actuator_ctrlrange, dtype=np.float32)
+        torque = np.maximum(np.minimum(torque, ctrlrange[:, 1]), ctrlrange[:, 0])
+        info["effort_nm2_step_sum"] = float(np.square(torque).sum())
+        observation = terminal_obs if ended else next_obs
+        return (self._numpy(observation), float(rewards[0].item()),
+                bool(terminated[0].item()), bool(truncated[0].item()), info)
 
 
 def _ppo_update(model: ActorCritic, optimizer, rollout: dict, config: dict, device: torch.device):
@@ -762,7 +855,9 @@ def _prepare_run(config: dict, run_dir: Path, checkpoint: Path, results: Path,
     config["dependency_versions"] = versions
     config["source_profile_sha256"] = _sha256(profile_path)
     config["snapshot_xml_sha256"] = _sha256(checkpoint / "robot.xml")
-    config["code_revision"] = _git_revision()
+    config["code_revision"] = _git_revision(config.get("code_revision_override"))
+    config["code_dirty"] = _git_dirty()
+    config["source_tree_sha256"] = _source_tree_sha256()
     if reuse_goal_bank_path is None:
         bank = build_goal_bank(model, profile, config,
                                progress=lambda done, total, unique, rejected: print(
@@ -792,6 +887,10 @@ def _prepare_run(config: dict, run_dir: Path, checkpoint: Path, results: Path,
 def train(config: dict, *, bank_only: bool = False,
           reuse_goal_bank_path: Path | None = None) -> Path:
     validate_config(config)
+    if _git_revision(config.get("code_revision_override")) is None:
+        raise ValueError(
+            "Training needs a recorded code revision; use a git worktree or pass --code-revision."
+        )
     _seed_everything(int(config["seed"]), config["device"])
     torch.set_num_threads(int(config.get("torch_num_threads", 1)))
     device = torch.device(config["device"])
@@ -809,18 +908,23 @@ def train(config: dict, *, bank_only: bool = False,
     if int(config["ppo"]["eval_episodes"]) != len(bank.validation):
         raise ValueError("ppo.eval_episodes must equal the number of measured validation cells.")
 
+    requested_physics_backend = config.get("physics_backend", "auto")
+    if requested_physics_backend == "auto":
+        requested_physics_backend = "warp" if device.type == "cuda" else "mujoco-cpu"
     warp_backend = None
-    if device.type == "cuda":
+    if requested_physics_backend == "warp":
         from robots.conti.warp_backend_contract import create_modular_backends
 
         profile_path = resolve_profile_path(config)
         boundary = int(config["observation"]["imu_boundary"])
-        warp_device = f"cuda:{torch.cuda.current_device()}"
+        if device.type == "cuda" and not torch.cuda.is_available():
+            raise ValueError("device='cuda' was requested but CUDA is unavailable to PyTorch.")
+        warp_device = (f"cuda:{torch.cuda.current_device()}" if device.type == "cuda" else "cpu")
         _cpu_backend, warp_backend = create_modular_backends(
             profile_path,
             worlds=int(config["num_envs"]),
             warp_device=warp_device,
-            cuda_graph=True,
+            cuda_graph=device.type == "cuda",
             policy_period_s=float(config["control_timestep_s"]),
             imu_boundary=boundary if config["observation"]["dual_imu"] else None,
         )
@@ -850,7 +954,7 @@ def train(config: dict, *, bank_only: bool = False,
     else:
         config["simulation_backend"] = {
             "name": "mujoco-cpu-profile-step",
-            "device": "cpu",
+            "device": str(device),
             "worlds": int(config["num_envs"]),
             "cuda_graph": False,
         }
@@ -970,6 +1074,11 @@ def train(config: dict, *, bank_only: bool = False,
     test_result, replay = _evaluate(
         model, normalizer, physics_model, profile, config, bank, "test", device,
         seed=int(config["seed"]) + 90000, collect_replay=True)
+    test_result["evaluation_backend"] = {
+        "physics": "mujoco-cpu",
+        "device": str(device),
+        "purpose": "portable held-out reference evaluation",
+    }
     _save_policy(checkpoint_dir / "policy.npz", model, normalizer, config, observation_size)
     validation_steps = np.asarray([item["transitions"] for item in validation_history], dtype=np.int64)
     validation_keys = ("success_rate", "floor_failure_rate", "timeout_rate",
@@ -984,6 +1093,7 @@ def train(config: dict, *, bank_only: bool = False,
     _write_json(results_dir / "final_eval.json", {
         "run_id": config["run_id"],
         "model_profile": config["profile_id"],
+        "training_simulation_backend": config.get("simulation_backend"),
         "training_transitions": transitions,
         "validation_history": validation_history,
         "held_out_test": test_result,
@@ -1004,7 +1114,10 @@ def train(config: dict, *, bank_only: bool = False,
     return run_dir
 
 
-def evaluate_checkpoint(path: Path, *, device_override: str | None = None) -> Path:
+def evaluate_checkpoint(path: Path, *, device_override: str | None = None,
+                        physics_backend_override: str | None = None,
+                        output_dir: Path | None = None,
+                        test_episode_limit: int | None = None) -> Path:
     checkpoint_path = path.resolve()
     if not checkpoint_path.is_file():
         raise FileNotFoundError(checkpoint_path)
@@ -1031,27 +1144,79 @@ def evaluate_checkpoint(path: Path, *, device_override: str | None = None) -> Pa
             raise ValueError(f"Run artifact missing or checksum mismatch: {artifact}")
     if device_override is not None:
         config["device"] = device_override
-    if config["device"] == "cuda":
-        raise NotImplementedError(
-            "CUDA replay is not available until the checkpoint is paired with the Warp backend."
-        )
+    if physics_backend_override is not None:
+        config["physics_backend"] = physics_backend_override
+    requested_physics_backend = config.get("physics_backend", "auto")
+    if requested_physics_backend == "auto":
+        requested_physics_backend = "warp" if config["device"] == "cuda" else "mujoco-cpu"
+    if requested_physics_backend not in ("mujoco-cpu", "warp"):
+        raise ValueError("Evaluation physics backend must resolve to 'mujoco-cpu' or 'warp'.")
     _seed_everything(int(config["seed"]), config["device"])
     device = torch.device(config["device"])
-    model, _, profile, _profile_path, _boundary = _profile_model(config)
+    if device.type == "cuda" and not torch.cuda.is_available():
+        raise ValueError("device='cuda' was requested but CUDA is unavailable to PyTorch.")
+    model, _, profile, profile_path, boundary = _profile_model(config)
     saved_xml = checkpoint_dir / "robot.xml"
     generated_xml = modular_profile.generate_profile_xml(profile)
     if hashlib.sha256(generated_xml.encode()).hexdigest() != _sha256(saved_xml):
         raise ValueError("Generated profile XML does not match checkpoint robot.xml.")
     bank = load_goal_bank(run_dir / "results" / "goal_bank.npz")
-    env = ModularTorchEnv(model, profile, config, bank, seed=int(config["seed"]), split="test")
-    policy, normalizer = _load_policy(checkpoint_path, config, env.layout.size, device)
+    if test_episode_limit is not None:
+        if (type(test_episode_limit) is not int or test_episode_limit < 1
+                or test_episode_limit > len(bank.test)):
+            raise ValueError(f"test_episode_limit must be between 1 and {len(bank.test)}.")
+        bank = GoalBank(
+            train=bank.train,
+            validation=bank.validation,
+            test=bank.test[:test_episode_limit],
+            candidate_count=bank.candidate_count,
+            stable_count=bank.stable_count,
+            unique_count=bank.unique_count,
+            rejected=bank.rejected,
+            build_time_s=bank.build_time_s,
+        )
+    env_override = None
+    if requested_physics_backend == "warp":
+        from robots.conti.warp_backend_contract import create_modular_backends
+
+        warp_device = f"cuda:{torch.cuda.current_device()}" if device.type == "cuda" else "cpu"
+        _cpu_backend, backend = create_modular_backends(
+            profile_path,
+            worlds=1,
+            warp_device=warp_device,
+            cuda_graph=device.type == "cuda",
+            policy_period_s=float(config["control_timestep_s"]),
+            imu_boundary=boundary if config["observation"]["dual_imu"] else None,
+        )
+        if backend.identity.xml_sha256 != _sha256(saved_xml):
+            raise ValueError("Warp evaluation XML does not match the saved checkpoint XML.")
+        vector_env = WarpTorchVectorEnv(
+            backend, backend.model, backend.profile, config, bank,
+            count=1, seed=int(config["seed"]), split="test")
+        env_override = _WarpScalarEvaluationEnv(vector_env)
+        observation_size = vector_env.observation_size
+    else:
+        if device.type != "cpu":
+            raise ValueError("MuJoCo CPU replay requires device_override='cpu'.")
+        env = ModularTorchEnv(model, profile, config, bank,
+                              seed=int(config["seed"]), split="test")
+        observation_size = env.layout.size
+    policy, normalizer = _load_policy(checkpoint_path, config, observation_size, device)
     test_result, replay = _evaluate(policy, normalizer, model, profile, config,
                                     bank, "test", device, int(config["seed"]) + 90000,
-                                    collect_replay=True)
-    _save_npz(run_dir / "results" / "replay.npz", replay)
-    _write_json(run_dir / "results" / "final_eval.json", test_result)
-    _save_manifests(run_dir, config, final=True)
-    return run_dir
+                                    collect_replay=True, env_override=env_override)
+    test_result["evaluation_backend"] = {
+        "physics": requested_physics_backend,
+        "device": str(device),
+    }
+    test_result["evaluation_test_episodes"] = len(bank.test)
+    target_dir = (run_dir / "results") if output_dir is None else Path(output_dir).expanduser().resolve()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    _save_npz(target_dir / "replay.npz", replay)
+    _write_json(target_dir / "final_eval.json", test_result)
+    if output_dir is None:
+        _save_manifests(run_dir, config, final=True)
+    return target_dir
 
 
 def cli(argv=None):
@@ -1064,15 +1229,23 @@ def cli(argv=None):
     parser.add_argument("--batch-size", type=int, help="PPO optimizer minibatch size.")
     parser.add_argument("--device", choices=("cpu", "cuda"),
                         help="CPU MuJoCo or CUDA MuJoCo-Warp batched simulation.")
+    parser.add_argument("--physics-backend", choices=("auto", "mujoco-cpu", "warp"),
+                        help="Select MuJoCo CPU or Warp physics independently of the policy device.")
+    parser.add_argument("--code-revision",
+                        help="Commit id to record when the remote source bundle has no .git metadata.")
     parser.add_argument("--smoke", action="store_true", help="Short pipeline check with a reduced measured goal bank.")
     parser.add_argument("--bank-only", action="store_true", help="Measure and save a goal bank without PPO training.")
     parser.add_argument("--reuse-bank", type=Path,
                         help="Reuse a checksum-bound results/goal_bank.npz from the same model/config.")
     parser.add_argument("--eval-only", type=Path, help="Evaluate a safe policy.npz against the saved held-out test bank.")
+    parser.add_argument("--eval-output-dir", type=Path,
+                        help="Write eval-only results here without changing the saved training run.")
     args = parser.parse_args(argv)
     config = load_config(args.config)
     if args.smoke and args.eval_only:
         parser.error("--smoke and --eval-only cannot be combined.")
+    if args.eval_output_dir is not None and args.eval_only is None:
+        parser.error("--eval-output-dir requires --eval-only.")
     if args.reuse_bank and (args.bank_only or args.smoke or args.eval_only):
         parser.error("--reuse-bank cannot be combined with --bank-only, --smoke, or --eval-only.")
     if args.smoke:
@@ -1092,10 +1265,17 @@ def cli(argv=None):
         config["ppo"]["batch_size"] = args.batch_size
     if args.device is not None:
         config["device"] = args.device
+    if args.physics_backend is not None:
+        config["physics_backend"] = args.physics_backend
+    if args.code_revision is not None:
+        config["code_revision_override"] = _git_revision(args.code_revision)
     validate_config(config)
     if args.eval_only:
-        run_dir = evaluate_checkpoint(args.eval_only, device_override=args.device)
-        print(f"Evaluation written to {run_dir}")
+        results_dir = evaluate_checkpoint(
+            args.eval_only, device_override=args.device,
+            physics_backend_override=args.physics_backend,
+            output_dir=args.eval_output_dir)
+        print(f"Evaluation written to {results_dir}")
         return 0
     run_dir = train(config, bank_only=args.bank_only,
                     reuse_goal_bank_path=args.reuse_bank)

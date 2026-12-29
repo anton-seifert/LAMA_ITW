@@ -2,6 +2,7 @@
   "profile_path": "profiles/four_module_glass_trial.json",
   "seed": 42,
   "device": "cpu",
+  "physics_backend": "auto",
   "torch_num_threads": 1,
   "num_envs": 8,
   "total_timesteps": 10000000,

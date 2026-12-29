@@ -51,6 +51,7 @@ RESET_TOLERANCES = {
     "ten_length_m": 1e-6,
     "actuator_force": 1e-6,
 }
+C2_DIAGNOSTIC_SCHEMA = 1
 UNITS = {
     "qpos": "mixed model coordinates",
     "qvel": "mixed model coordinates per second",
@@ -390,6 +391,42 @@ def _world_start_check(state: dict[str, np.ndarray], tolerances: dict[str, float
     return {"within_tolerance": bool(passed), "metrics": metrics}
 
 
+def _sensor_channel_comparison(reference: np.ndarray, candidate: np.ndarray,
+                               channels: list[dict], tolerance: float) -> list[dict]:
+    reference = np.asarray(reference)
+    candidate = np.asarray(candidate)
+    if reference.shape != candidate.shape or reference.ndim != 2:
+        raise ValueError("Reset sensor arrays must have matching [profile, channel] shapes.")
+    if reference.shape[0] != len(PROFILE_NAMES):
+        raise ValueError("Reset sensor arrays must include every named control profile.")
+    results = []
+    for channel in channels:
+        index = int(channel["index"])
+        if not 0 <= index < reference.shape[1]:
+            raise ValueError("Sensor channel index is outside the reset sensor arrays.")
+        difference = np.abs(candidate[:, index] - reference[:, index])
+        finite = bool(np.isfinite(difference).all())
+        maximum = float(np.max(difference)) if finite else None
+        results.append({
+            "index": index,
+            "channel": channel["channel"],
+            "unit": channel["unit"],
+            "max_abs": maximum,
+            "tolerance": float(tolerance),
+            "finite": finite,
+            "within_tolerance": bool(finite and maximum <= tolerance),
+            "per_profile": {
+                profile: {
+                    "max_abs": float(difference[profile_index]) if finite else None,
+                    "finite": finite,
+                    "within_tolerance": bool(finite and difference[profile_index] <= tolerance),
+                }
+                for profile_index, profile in enumerate(PROFILE_NAMES)
+            },
+        })
+    return results
+
+
 def _initial_mujoco(mujoco, model, worlds: int):
     data = [mujoco.MjData(model) for _ in range(worlds)]
     for item in data:
@@ -562,6 +599,11 @@ def run_trajectory_check(*, device: str = "cpu", duration_s: float = 0.3,
     trajectory_check = _comparison(
         reference_trajectory, warp_trajectory, TRAJECTORY_TOLERANCES,
         sample_steps=sample_steps_ordered, timestep_s=timestep_s)
+    post_reset_sensor_check = _comparison(
+        {"sensordata": reference_trajectory["sensordata"][1:]},
+        {"sensordata": warp_trajectory["sensordata"][1:]},
+        {"sensordata": TRAJECTORY_TOLERANCES["sensordata"]},
+        sample_steps=sample_steps_ordered[1:], timestep_s=timestep_s)
 
     # Reset MuJoCo data in place and create a fresh six-world Warp data block.
     # Then replay the first 100 physics steps from the same model reset.
@@ -579,6 +621,9 @@ def run_trajectory_check(*, device: str = "cpu", duration_s: float = 0.3,
         "mujoco": _comparison(initial_reference, reset_reference, RESET_TOLERANCES),
         "warp": _comparison(initial_warp, reset_warp, RESET_TOLERANCES),
         "cross_backend": _comparison(reset_reference, reset_warp, RESET_TOLERANCES),
+        "sensor_channels_cross_backend": _sensor_channel_comparison(
+            reset_reference["sensordata"], reset_warp["sensordata"],
+            sensor_channels, RESET_TOLERANCES["sensordata"]),
         "same_start_across_worlds": _world_start_check(reset_warp, RESET_TOLERANCES),
     }
 
@@ -651,6 +696,7 @@ def run_trajectory_check(*, device: str = "cpu", duration_s: float = 0.3,
         "qvel_dof_names": qvel_dof_names,
         "sensor_channels": sensor_channels,
         "trajectory_check": trajectory_check,
+        "post_reset_sensor_check": post_reset_sensor_check,
         "first_axial_limit_events": first_axial_limit_events,
         "first_warp_axial_limit_events": first_warp_axial_limit_events,
         "first_active_set_mismatch": first_active_set_mismatch,
@@ -840,6 +886,135 @@ def run_axial_offset_probe(*, offsets_m: tuple[float, ...] = (1e-8, 1e-7, 1e-6),
     }
 
 
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _report_values_are_finite(value) -> bool:
+    if isinstance(value, dict):
+        if value.get("finite") is False:
+            return False
+        return all(_report_values_are_finite(item) for item in value.values())
+    if isinstance(value, list):
+        return all(_report_values_are_finite(item) for item in value)
+    return True
+
+
+def _c2_gate_summary(raw: dict) -> dict:
+    """Apply the fixed C2 gate with only reset-time TCP accel.z diagnostic-only."""
+    exceptions = [channel for channel in raw["sensor_channels"]
+                  if channel["channel"] == "accel.z" and channel["unit"] == "m/s^2"]
+    if len(exceptions) != 1:
+        raise ValueError("C2 expects exactly one reset-time accel.z sensor channel.")
+    diagnostic_channel = exceptions[0]
+    channel_rows = {row["index"]: row
+                    for row in raw["reset_restore"]["sensor_channels_cross_backend"]}
+    if len(channel_rows) != len(raw["sensor_channels"]):
+        raise ValueError("C2 reset sensor comparison is missing or duplicating a channel.")
+    exception_index = diagnostic_channel["index"]
+    if exception_index not in channel_rows:
+        raise ValueError("C2 reset sensor comparison is missing accel.z.")
+
+    trajectory_metrics = raw["trajectory_check"]["metrics"]
+    trajectory_checks = {
+        name: bool(metric["within_tolerance"])
+        for name, metric in trajectory_metrics.items() if name != "sensordata"
+    }
+    trajectory_checks["post_reset_sensordata"] = bool(
+        raw["post_reset_sensor_check"]["metrics"]["sensordata"]["within_tolerance"])
+
+    reset_checks = {}
+    for branch in ("mujoco", "warp", "same_start_across_worlds"):
+        reset_checks[branch] = bool(raw["reset_restore"][branch]["within_tolerance"])
+    cross_backend_metrics = raw["reset_restore"]["cross_backend"]["metrics"]
+    reset_checks["cross_backend_other_values"] = all(
+        bool(metric["within_tolerance"])
+        for name, metric in cross_backend_metrics.items() if name != "sensordata"
+    )
+    reset_checks["cross_backend_sensor_channels_except_accel_z"] = all(
+        bool(row["within_tolerance"])
+        for index, row in channel_rows.items() if index != exception_index
+    )
+
+    replay_checks = {
+        name: bool(raw["reset_replay"][name]["within_tolerance"])
+        for name in ("mujoco_repeat", "warp_repeat", "cross_backend")
+    }
+    checks = {
+        "trajectory": all(trajectory_checks.values()),
+        "reset_restore": all(reset_checks.values()),
+        "reset_replay": all(replay_checks.values()),
+    }
+    exception_row = channel_rows[exception_index]
+    return {
+        "status": "passed" if all(checks.values()) else "tolerance_failed",
+        "passed": all(checks.values()),
+        "checks": checks,
+        "trajectory_checks": trajectory_checks,
+        "reset_checks": reset_checks,
+        "reset_replay_checks": replay_checks,
+        "diagnostic_only_reset_channel": {
+            "time_s": 0.0,
+            "channel": diagnostic_channel["channel"],
+            "index": exception_index,
+            "unit": diagnostic_channel["unit"],
+            "max_abs": exception_row["max_abs"],
+            "fixed_tolerance": RESET_TOLERANCES["sensordata"],
+            "excluded_from_acceptance_gate": True,
+        },
+    }
+
+
+def run_c2_diagnosis(*, device: str = "cpu", duration_s: float = 0.3,
+                     sample_every_steps: int = 10,
+                     parameters: Path = REFERENCE_PARAMETERS, elements: int = 3,
+                     step_us: float = 100.0, axial_start_offset_m: float = 1e-6,
+                     cache_dir: Path | None = None) -> dict:
+    """Run the raw six-profile C2 diagnostic with the existing fixed limits."""
+    raw = run_trajectory_check(
+        device=device,
+        duration_s=duration_s,
+        sample_every_steps=sample_every_steps,
+        parameters=parameters,
+        elements=elements,
+        step_us=step_us,
+        axial_start_offset_m=axial_start_offset_m,
+        cache_dir=cache_dir,
+    )
+    repo = Path(__file__).resolve().parents[2]
+    sources = (
+        Path(__file__).resolve(),
+        repo / "robots" / "conti" / "warp_check.py",
+        repo / "robots" / "conti" / "warp_benchmark.py",
+        Path(parameters).expanduser().resolve(),
+    )
+    gate = _c2_gate_summary(raw)
+    return {
+        "schema_version": C2_DIAGNOSTIC_SCHEMA,
+        "kind": "c2_raw_six_profile_diagnostic",
+        "status": gate["status"],
+        "diagnostic_status": "complete" if _report_values_are_finite(raw) else "nonfinite",
+        "strict_gate_status": gate["status"],
+        "strict_gate_passed": gate["passed"],
+        "raw_comparison_status": raw["status"],
+        "gate": gate,
+        "limits_changed": False,
+        "source_identity_sha256": {
+            str(path.relative_to(repo)) if path.is_relative_to(repo) else path.name: _file_sha256(path)
+            for path in sources
+        },
+        "fixed_tolerances_max_abs": {
+            "trajectory": dict(TRAJECTORY_TOLERANCES),
+            "reset": dict(RESET_TOLERANCES),
+        },
+        "raw_report": raw,
+    }
+
+
 def cli(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", default="cpu", help="Warp device; local default is cpu.")
@@ -850,8 +1025,10 @@ def cli(argv=None) -> None:
     parser.add_argument("--parameters", type=Path, default=REFERENCE_PARAMETERS)
     parser.add_argument("--elements", type=int, default=3)
     parser.add_argument("--step-us", type=float, default=100.0)
-    parser.add_argument("--axial-start-offset-m", type=float, default=0.0,
+    parser.add_argument("--axial-start-offset-m", type=float,
                         help="Move each axial compression qpos this far into its range.")
+    parser.add_argument("--c2-diagnose", action="store_true",
+                        help="Write a schema-versioned raw C2 diagnosis with fixed tolerances (default offset 1 µm).")
     parser.add_argument("--probe-offsets-m", type=float, nargs="+",
                         help="Run a short six-profile comparison for these axial offsets.")
     parser.add_argument("--probe-steps", type=int, default=20,
@@ -861,17 +1038,29 @@ def cli(argv=None) -> None:
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
     try:
+        if args.c2_diagnose and args.probe_offsets_m is not None:
+            parser.error("--c2-diagnose cannot be combined with --probe-offsets-m.")
         if args.probe_offsets_m is not None:
             report = run_axial_offset_probe(
                 offsets_m=tuple(args.probe_offsets_m), steps=args.probe_steps,
                 device=args.device, parameters=args.parameters, elements=args.elements,
                 step_us=args.step_us, cache_dir=args.cache_dir)
+        elif args.c2_diagnose:
+            report = run_c2_diagnosis(
+                device=args.device, duration_s=args.duration_s,
+                sample_every_steps=args.sample_every_steps, parameters=args.parameters,
+                elements=args.elements, step_us=args.step_us,
+                axial_start_offset_m=(1e-6 if args.axial_start_offset_m is None
+                                      else args.axial_start_offset_m),
+                cache_dir=args.cache_dir)
         else:
             report = run_trajectory_check(
                 device=args.device, duration_s=args.duration_s,
                 sample_every_steps=args.sample_every_steps, parameters=args.parameters,
                 elements=args.elements, step_us=args.step_us,
-                axial_start_offset_m=args.axial_start_offset_m, cache_dir=args.cache_dir)
+                axial_start_offset_m=(0.0 if args.axial_start_offset_m is None
+                                      else args.axial_start_offset_m),
+                cache_dir=args.cache_dir)
         encoded = json.dumps(report, indent=2, allow_nan=False) + "\n"
         if args.output:
             args.output.parent.mkdir(parents=True, exist_ok=True)

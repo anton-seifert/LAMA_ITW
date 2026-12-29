@@ -66,18 +66,44 @@ Warp rundet qpos-Abstand und 0,2-mm-`jnt_margin` auf denselben float32-Wert;
 der installierte Constraint-Code aktiviert nur bei `pos < 0`, sodass `pos == 0`
 die beiden Zeilen ausschließt. Die MuJoCo-CPU-Wiederholung war bitgleich.
 Das erklärt den ersten `qacc`-/`accel.z`-Sprung, aber nicht abschließend alle
-späteren CUDA-Abweichungen. Ein lokaler qpos-Offset von 1 µm machte die
-Start-qpos exakt gleich und hielt die sechs Axial-Active-Sets bis 20 ms
-identisch. Nach 111 ms wich das Ruheprofil wieder ab, vier Millisekunden vor
-dem `accel.z`-Maximum von 67.1159 m/s². Der Offset beseitigt die spätere
-numerische Abweichung daher nicht. Beim normalen RL-Reset liegt der Arm nach
-Settling mehrere Millimeter innerhalb des axialen Bereichs.
+späteren CUDA-Abweichungen. Der in C1 geprüfte qpos-Offset von 1 µm macht die
+Start-qpos exakt gleich und hält die sechs Axial-Active-Sets bis 20 ms
+identisch. Nach 111 ms weicht das Ruheprofil wieder ab, vier Millisekunden
+vor dem `accel.z`-Maximum von 67.1159 m/s². qvel überschreitet 1e-3 m/s zuerst
+bei 118 ms und erreicht 0,004759 m/s bei 176 ms. Der Offset beseitigt die
+spätere numerische Abweichung daher nicht. Beim normalen RL-Reset liegt der
+Arm nach Settling mehrere Millimeter innerhalb des axialen Bereichs.
+
+Das aktuelle lokale C2-Diagnoseformat hält die Toleranzen fest und behandelt
+nur den Cross-Backend-Wert `accel.z` bei Reset t=0 diagnostisch. Andere
+Resetwerte, post-reset Sensorwerte, Trajektorienmetriken und der 100-Step-
+Replay bleiben im Gate. Der CPU-Lauf mit 1-µm-Offset bleibt `tolerance_failed`;
+qvel und `sensordata` reißen die Grenzwerte während der Trajektorie. Die
+vollständigen Rohwerte stehen in der [C1–C3-Übergabe](../experiments/conti-vast-c-uebergabe.md)
+und dem Hauptversuch. Der aktuelle JSON-Rohbericht ist worktree-lokal und
+ignoriert.
+
+C3 ist nur als historische Durchsatzdiagnose im Recovery-Snapshot erhalten:
+Bei Batch 8192 wurden dort 630.002 Welt-Schritte/s für Eager und 1.048.757
+für CUDA Graph notiert. Der Status war `diagnostic_complete`,
+`acceptance_gate_passed=false`; Rohreport und Runner fehlen im aktiven Clone
+und Recovery-Verzeichnis. Diese Zahlen sind nicht neu verifiziert und keine
+Freigabe.
+
+Der G2-Tracevergleich wurde ebenfalls eingeordnet: Der Remote-`final_eval`-
+und der lokale Replay liefen beide mit CPU MuJoCo; nur das Training verwendete
+Warp CUDA. Die früher angegebenen kleinen Trace-Differenzen sind deshalb
+CPU-zu-CPU und kein Cross-Backend-Nachweis. Ein reproduzierbarer
+Mehrseed-/Backendvergleich ist als `conti-modular-compare` ergänzt; der kleine
+lokale Smoke bleibt ein Integrationstest, kein Qualitätsvergleich. Kosten
+werden nur mit belegtem Tarif geschätzt.
 
 **Entscheidung:** D bleibt blockiert. Vor einer erneuten Freigabe ist eine
 robuste numerische Behandlung der späteren Active-Set-Abweichungen festzulegen
 und die vollständige C-Trajektorie mit denselben Grenzwerten erneut zu prüfen.
-Die Reset-Sensorgrenze wird ebenfalls beibehalten. Die Messungen belegen weder
-ein Training-Speedup noch eine Policy-Verbesserung.
+Die Reset-Sensorgrenze bleibt unverändert; die einzige diagnostische
+Ausnahme gilt für `accel.z` bei t=0. Die Messungen belegen weder ein Training-
+Speedup noch eine Policy-Verbesserung oder Hardwarebereitschaft.
 
 Neuere MuJoCo-Warp-Versionen dürfen nicht ohne erneute Integrator- und
 Modellprüfung eingesetzt werden. Die [3.5.0-Kompatibilitätsangaben](https://pypi.org/project/mujoco-warp/3.5.0/)

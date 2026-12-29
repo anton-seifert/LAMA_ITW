@@ -1,13 +1,34 @@
-# Conti · Übergabe
+# Conti · Übergabe zu Issue #27
 
-**Stand 29.12.2026 · Branch `codex/conti-vast-ai` · Issue [#27](https://github.com/anton-seifert/LAMA_ITW/issues/27).** Der vorhandene RTX-4090-Lauf mit 10.000.000 Transitions ist vollständig und sein Checkpoint wurde lokal auf CPU replayt. Das ist ein einzelner Simulationslauf, keine Policyfreigabe.
+**Stand 29.12.2026 · Branch `codex/conti-vast-ai` · Worktree
+`/home/ant/Coding/LAMA_ITW-vast27`.** C1 mit 1 µm verschiebt die
+Cross-Backend-Abweichung nur. C2 scheitert weiter an qvel und Sensoren;
+D bleibt blockiert.
 
-**Geprüft:** Run-Manifest und zehn Artefakt-Hashes stimmen; Train-, Validation- und Test-Splits sind disjunkt. Warp und CPU erreichten auf acht Testfällen je 7/8 Erfolge, einen Timeout und keinen Floor-Fehler. Numerische Replay-Differenzen sind im [G-Bericht](experiments/conti-vast-g.md) dokumentiert. Die bestehende Instanz wurde nach der lokalen Sicherung gestoppt; es wurde keine neue gemietet. Gesamtgebühr 2,172 USD umfasst auch frühere Smokes und Bankaufbau. Lokale Rohdaten liegen ignoriert unter `logs/conti/vast-issue27/recovered-68745486/`.
+Der vorhandene RTX-4090-Run mit 10M Transitionen ist lokal gesichert. Sein
+Remote-`final_eval` und späterer Replay liefen beide mit CPU MuJoCo; das ist
+kein Warp/CPU-Paritätsbeleg. Der Host ist gestoppt; keine neue Miete.
 
-**Code und Tests:** Die sechs zuvor lokalen Änderungen wurden unverändert in `f3bafaf` gesichert. `6f12733` hält die zwei Regressionfixes und den aktualisierten G/H-Bericht. Gezielt 2/2; modulare Backend-/Trainer-/Vast-Prüfungen 48/48; gesamte Suite: 218 bestanden, fünf datenabhängig übersprungen (223 insgesamt, 421,917 s). CUDA wurde lokal nicht getestet. Protokolle liegen unter `logs/conti/vast-issue27/`.
+| Etappe | Stand |
+| --- | --- |
+| A | Lokaler/Remote-Smoke, Rücktransfer, Hashes und `dia 12` am Snapshot geprüft; Live-Diagnostik und Resume offen. |
+| B | XML, Integrator und Solver geprüft; C-Trajektorie weicht numerisch ab. |
+| C | 1-µm-Offset geprüft, nicht bestanden; C3 nur historische Diagnose. |
+| D | CPU/Warp-Backends und Regressionen vorhanden; Abnahme wegen C2 offen. |
+| E | Torch-Batchadapter, selektiver Reset und CPU/Warp-Vertrag getestet. |
+| F | 10M-Custom-PPO und CPU-Replay, ein Seed; SB3-/PPO-Vergleich offen. Neue Runs erfassen Revision und Quellbaumhash. |
+| G | Vergleichsrunner und 2-Seed-Smoke integriert; Vollvergleich/Testbank/Kosten offen. 4/4 Replay-Gates bestanden. |
+| H | Optionaler Viermodul-/CUDA-Graph-Smoke; keine Policyfreigabe. |
 
-**Issue-Etappen:** A hat Remote-Smoke, Reconnect, Fetch/Hashes und `dia 12` am gesicherten Snapshot; Live-Diagnostik während Training und Resume nach Prozessverlust fehlen. B ist für das Arm-Modell geprüft. C bleibt an den strengen Trajektorien-/Reset-Toleranzen offen; D ist implementiert, aber dadurch nicht abgenommen. E hat den gebatchten Torch-Adapter und CPU/Warp-Contracttests. F hat den 10M-GPU-Lauf und CPU-Replay, aber nur einen Seed und keine vollständige Code-Revision. G ist offen: der geforderte automatisierte Mehrseed-Cross-Backend-, Qualitäts-, Laufzeit- und Kostenvergleich fehlt. H ist der optionale Viermodulpfad mit CUDA-Graph-Smokes und G2-Lauf, keine Qualitätsfreigabe.
+**Tests:** gezielt 55/55; voll 231 gesamt, 226 bestanden, 5 übersprungen
+(447,763 s), keine Fehler. Vier Skips benötigen fehlende Sweep-/XML-Artefakte,
+einer `CONTINUM_REFERENCE_ROOT`. Log liegt lokal unter
+`logs/conti/vast-issue27/review-full-suite-final.log`.
 
-**Offen:** C2-Cross-Backend-Toleranzgate; außerdem Mehrseed- und Robustheitsvergleich. Die Run-Config hat `code_revision=null`; das gesicherte Overlay belegt nur vier Remote-Dateien. Die Einordnung von G2 und die H-Messgrenzen stehen im [Entscheidungsbericht](decisions/conti-modular.md).
+**Nächster Schritt:** Astra prüft den lokalen Commit und die Etappenbewertung;
+danach die C-Active-Set-Abweichung untersuchen. Kein Push oder Merge.
 
-**Nächster Schritt:** Astra prüft die lokalen Commits und die Einordnung der Issue-#27-Etappen. Danach C2 mit vorab fixierten Toleranzen angehen. Noch kein Push oder Merge.
+[C1–C3](experiments/conti-vast-c-uebergabe.md) ·
+[G](experiments/conti-vast-g.md) ·
+[VAST-Entscheidung](decisions/conti-vast.md) ·
+[Issue #27](https://github.com/anton-seifert/LAMA_ITW/issues/27).

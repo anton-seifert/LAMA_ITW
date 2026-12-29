@@ -1,5 +1,6 @@
 import importlib.util
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -8,10 +9,14 @@ from robots.conti.warp_trajectory import (
     REFERENCE_PARAMETERS,
     _axial_qpos_metadata,
     _common_axial_start_qpos,
+    _c2_gate_summary,
     _comparison,
     _control_series,
     _offset_mujoco_start,
     _offset_warp_start,
+    RESET_TOLERANCES,
+    TRAJECTORY_TOLERANCES,
+    run_c2_diagnosis,
 )
 
 
@@ -44,6 +49,46 @@ class _FakeMjWarp:
 
 
 class TestTrajectoryProfiles(unittest.TestCase):
+    @staticmethod
+    def _c2_gate_fixture(*, fail_other_reset_sensor=False, fail_post_reset_sensor=False):
+        channels = [
+            {"index": i, "channel": f"accel.{axis}", "unit": "m/s^2"}
+            for i, axis in enumerate(("x", "y", "z"))
+        ] + [
+            {"index": i + 3, "channel": f"gyro.{axis}", "unit": "rad/s"}
+            for i, axis in enumerate(("x", "y", "z"))
+        ]
+        rows = [{
+            "index": channel["index"], "channel": channel["channel"],
+            "unit": channel["unit"], "max_abs": 4e-6 if channel["channel"] == "accel.z" else 0.0,
+            "within_tolerance": not (fail_other_reset_sensor and channel["channel"] == "gyro.x"),
+        } for channel in channels]
+        passed = {"within_tolerance": True}
+        return {
+            "status": "tolerance_failed",
+            "sensor_channels": channels,
+            "trajectory_check": {"metrics": {
+                "qpos": {"within_tolerance": True},
+                "qvel": {"within_tolerance": True},
+                "sensordata": {"within_tolerance": False},
+            }},
+            "post_reset_sensor_check": {"metrics": {"sensordata": {
+                "within_tolerance": not fail_post_reset_sensor}}},
+            "reset_restore": {
+                "mujoco": passed,
+                "warp": passed,
+                "same_start_across_worlds": passed,
+                "cross_backend": {"metrics": {
+                    "qpos": {"within_tolerance": True},
+                    "sensordata": {"within_tolerance": False},
+                }},
+                "sensor_channels_cross_backend": rows,
+            },
+            "reset_replay": {
+                "mujoco_repeat": passed, "warp_repeat": passed, "cross_backend": passed,
+            },
+        }
+
     def test_six_profiles_share_bounded_four_motor_controls(self):
         controls = _control_series(3000, 0.0001, 0.3)
         self.assertEqual(controls.shape, (3000, 6, 4))
@@ -132,6 +177,38 @@ class TestTrajectoryProfiles(unittest.TestCase):
         self.assertEqual(metric["sample_step"], 20)
         self.assertAlmostEqual(metric["time_s"], 0.002)
         self.assertEqual(metric["unit"], "m")
+
+    def test_c2_diagnostic_keeps_fixed_gate_and_source_identity(self):
+        raw = self._c2_gate_fixture(fail_post_reset_sensor=True)
+        with patch("robots.conti.warp_trajectory.run_trajectory_check", return_value=raw) as run:
+            report = run_c2_diagnosis()
+        self.assertEqual(run.call_args.kwargs["axial_start_offset_m"], 1e-6)
+        self.assertEqual(report["strict_gate_status"], "tolerance_failed")
+        self.assertEqual(report["status"], "tolerance_failed")
+        self.assertFalse(report["strict_gate_passed"])
+        self.assertFalse(report["limits_changed"])
+        self.assertEqual(report["fixed_tolerances_max_abs"]["trajectory"], TRAJECTORY_TOLERANCES)
+        self.assertEqual(report["fixed_tolerances_max_abs"]["reset"], RESET_TOLERANCES)
+        self.assertEqual(len(report["source_identity_sha256"]), 4)
+        self.assertEqual(report["raw_comparison_status"], "tolerance_failed")
+        self.assertEqual(report["gate"]["diagnostic_only_reset_channel"]["channel"], "accel.z")
+        self.assertTrue(report["gate"]["diagnostic_only_reset_channel"]["excluded_from_acceptance_gate"])
+
+    def test_c2_gate_exempts_only_reset_time_accel_z(self):
+        from robots.conti.warp_trajectory import _c2_gate_summary
+
+        fixture = self._c2_gate_fixture()
+        fixture["trajectory_check"]["metrics"]["sensordata"]["within_tolerance"] = True
+        gate = _c2_gate_summary(fixture)
+        self.assertTrue(gate["passed"])
+        self.assertEqual(gate["diagnostic_only_reset_channel"]["max_abs"], 4e-6)
+
+        other_sensor_failure = self._c2_gate_fixture(fail_other_reset_sensor=True)
+        other_sensor_failure["trajectory_check"]["metrics"]["sensordata"]["within_tolerance"] = True
+        self.assertFalse(_c2_gate_summary(other_sensor_failure)["reset_checks"][
+            "cross_backend_sensor_channels_except_accel_z"])
+        self.assertFalse(_c2_gate_summary(self._c2_gate_fixture(
+            fail_post_reset_sensor=True))["trajectory_checks"]["post_reset_sensordata"])
 
 
 @unittest.skipUnless(importlib.util.find_spec("mujoco_warp"), "optional MuJoCo Warp extra is not installed")

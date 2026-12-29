@@ -16,6 +16,8 @@ from robots.conti.modular_train import (
     _load_policy,
     _ppo_update,
     _save_policy,
+    _git_revision,
+    _source_tree_sha256,
     train,
 )
 from robots.conti.modular_torch_config import load_config
@@ -31,6 +33,12 @@ class ModularTorchTrainerTests(unittest.TestCase):
         self.model = ActorCritic(21, 4, self.config["network"])
         self.normalizer = RunningNormalizer(21)
         self.normalizer.update(np.random.default_rng(1).normal(size=(8, 21)))
+
+    def test_code_identity_accepts_explicit_revision_and_hashes_sources(self):
+        self.assertEqual(_git_revision("9357F90"), "9357f90")
+        with self.assertRaisesRegex(ValueError, "hexadecimal commit id"):
+            _git_revision("not-a-commit")
+        self.assertRegex(_source_tree_sha256(), r"^[0-9a-f]{64}$")
 
     def test_policy_actions_are_bounded_and_finite(self):
         observations = torch.zeros((5, 21), dtype=torch.float32)

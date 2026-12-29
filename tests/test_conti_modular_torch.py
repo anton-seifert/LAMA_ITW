@@ -269,6 +269,33 @@ class ModularTorchEnvironmentTests(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("mujoco_warp") is not None
                          and importlib.util.find_spec("warp") is not None,
                          "optional MuJoCo-Warp dependencies are unavailable")
+    def test_warp_vector_reset_pair_selects_explicit_measured_case(self):
+        import torch
+
+        from robots.conti.warp_backend_contract import create_modular_backends
+
+        model, _ = self._model_and_profile()
+        bank = self._small_bank(model)
+        config = load_config()
+        config["goal_bank"]["minimum_goal_start_distance_m"] = 0.01
+        _cpu, backend = create_modular_backends(
+            self.profile_path, worlds=1, warp_device="cpu",
+            policy_period_s=config["control_timestep_s"])
+        env = WarpTorchVectorEnv(
+            backend, backend.model, backend.profile, config, bank,
+            count=1, seed=41, split="test")
+        target_index = len(bank.test) - 1
+        start_index = int(env._valid_starts[target_index][0])
+        observation = env.reset_pair(start_index, target_index, seed=991)
+        self.assertEqual(tuple(observation.shape), (21,))
+        self.assertEqual(int(env._start_indices[0]), start_index)
+        self.assertEqual(int(env._target_indices[0]), target_index)
+        np.testing.assert_array_equal(
+            observation[-3:].detach().cpu().numpy(), bank.test[target_index].tcp_m.astype(np.float32))
+
+    @unittest.skipUnless(importlib.util.find_spec("mujoco_warp") is not None
+                         and importlib.util.find_spec("warp") is not None,
+                         "optional MuJoCo-Warp dependencies are unavailable")
     def test_warp_matches_cpu_policy_step_for_single_and_dual_imu(self):
         import torch
 

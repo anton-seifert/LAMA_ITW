@@ -625,7 +625,8 @@ class WarpTorchVectorEnv:
         start_index = int(choices[int(rng.integers(len(choices)))])
         return start_index, target_index
 
-    def _reset_indices(self, indices: np.ndarray) -> None:
+    def _reset_indices(self, indices: np.ndarray,
+                       pair_indices: dict[int, tuple[int, int]] | None = None) -> None:
         import torch
 
         indices = np.asarray(indices, dtype=np.int64).reshape(-1)
@@ -644,7 +645,14 @@ class WarpTorchVectorEnv:
         starts = []
         goals = []
         for world in indices.tolist():
-            start_index, target_index = self._select_pair(world)
+            if pair_indices is not None and world in pair_indices:
+                start_index, target_index = pair_indices[world]
+                if (type(start_index) is not int or type(target_index) is not int
+                        or not 0 <= target_index < len(self._split_poses)
+                        or start_index not in self._valid_starts[target_index]):
+                    raise ValueError("The requested Warp reset pair is not valid for this split.")
+            else:
+                start_index, target_index = self._select_pair(world)
             start = self._starts[start_index]
             goal = self._split_poses[target_index]
             starts.append(start)
@@ -687,6 +695,21 @@ class WarpTorchVectorEnv:
     def reset(self):
         """Return current actor observations; constructor already reset all worlds."""
         return self._observe()
+
+    def reset_pair(self, start_index: int, target_index: int, *,
+                   world: int = 0, seed: int | None = None):
+        """Reset one world to a measured start/goal pair for deterministic evaluation."""
+        if type(world) is not int or not 0 <= world < self.num_envs:
+            raise IndexError("Warp vector reset world is out of range.")
+        if seed is not None:
+            if type(seed) is not int or seed < 0:
+                raise ValueError("Warp reset seed must be a non-negative integer.")
+            self._rngs[world] = np.random.default_rng(seed)
+            if self.num_envs == 1:
+                self._noise_rng.manual_seed(int(seed) ^ 0x5EED5EED)
+        self._reset_indices(np.asarray([world], dtype=np.int64),
+                            pair_indices={world: (start_index, target_index)})
+        return self._observe()[world]
 
     def _observe(self):
         import torch

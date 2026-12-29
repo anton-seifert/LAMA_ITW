@@ -378,10 +378,12 @@ class ContiVastTests(unittest.TestCase):
         vast.start_modular(
             "vast-profile", "/srv/lama", "conti-gpu-run",
             config="robots/conti/custom.json", device="cpu", total_timesteps=12345,
+            code_revision="9357F90",
         )
         remote = ssh.call_args.args[1]
         self.assertNotIn("torch.cuda.is_available()", remote)
         self.assertIn("--config robots/conti/custom.json --device cpu", remote)
+        self.assertIn("--code-revision 9357f90", remote)
         self.assertIn("--total-timesteps 12345", remote)
 
     @patch("robots.conti.vast._ssh")
@@ -423,6 +425,8 @@ class ContiVastTests(unittest.TestCase):
             vast.start_modular("vast-profile", "/srv/lama", config="../outside.json")
         with self.assertRaisesRegex(ValueError, "smoke mode"):
             vast.start_modular("vast-profile", "/srv/lama", smoke=True, total_timesteps=123)
+        with self.assertRaisesRegex(ValueError, "commit id"):
+            vast.start_modular("vast-profile", "/srv/lama", code_revision="not-a-sha")
 
     def test_destroy_window_reserves_transfer_and_a_billing_hour(self):
         self.assertEqual(vast.destroy_window_seconds(), 5 * 3600 + 40 * 60)

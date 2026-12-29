@@ -134,7 +134,8 @@ def start_modular(host: str, repo: str, session: str | None = None, *,
                   device: str = "cpu", total_timesteps: int | None = None,
                   smoke: bool = False, num_envs: int | None = None,
                   n_steps: int | None = None, batch_size: int | None = None,
-                  reuse_bank: Path | None = None) -> str:
+                  reuse_bank: Path | None = None,
+                  code_revision: str | None = None) -> str:
     """Start the modular PyTorch PPO runner on an existing CUDA/CPU SSH host."""
     host = _host(host)
     repo = _remote_path(repo)
@@ -145,6 +146,8 @@ def start_modular(host: str, repo: str, session: str | None = None, *,
         raise ValueError("Config must be a relative path inside the remote repository.")
     if device not in ("cpu", "cuda"):
         raise ValueError("Device must be either 'cpu' or 'cuda'.")
+    if code_revision is not None and not re.fullmatch(r"[0-9a-fA-F]{7,64}", code_revision):
+        raise ValueError("Code revision must be a 7–64 character hexadecimal commit id.")
     if device == "cuda" and not _MODULAR_CUDA_READY:
         raise ValueError(
             "Modular CUDA training is pending the MuJoCo Warp adapter; use --device cpu for now."
@@ -182,6 +185,8 @@ def start_modular(host: str, repo: str, session: str | None = None, *,
         python, "-m", "robots.conti.modular_train",
         "--config", str(config_path), "--device", device,
     ]
+    if code_revision is not None:
+        command.extend(("--code-revision", code_revision.lower()))
     for option, value in (("--num-envs", num_envs), ("--n-steps", n_steps),
                           ("--batch-size", batch_size)):
         if value is not None:
@@ -859,6 +864,8 @@ def cli():
                                 help="Override PPO minibatch size (CUDA defaults to 2000).")
     modular_parser.add_argument("--reuse-bank", type=Path,
                                 help="Upload a checked local measured goal-bank bundle; skips remote bank scan.")
+    modular_parser.add_argument("--code-revision",
+                                help="Commit id to record for a source bundle without remote .git metadata.")
     modular_parser.add_argument("--smoke", action="store_true",
                                 help="Run the short pipeline check; this is not a quality evaluation.")
 
@@ -902,6 +909,7 @@ def cli():
                 total_timesteps=args.total_timesteps, smoke=args.smoke,
                 num_envs=args.num_envs, n_steps=args.n_steps,
                 batch_size=args.batch_size, reuse_bank=args.reuse_bank,
+                code_revision=args.code_revision,
             )
             print(f"Started modular PPO tmux session {session} on {args.host}.")
         elif args.command == "status":
