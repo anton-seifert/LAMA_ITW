@@ -31,7 +31,23 @@ from shared.paths import project_path
 _HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 _SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}\Z")
 _RUN = re.compile(r"[0-9]{8}-[0-9]{6}(?:-[A-Za-z0-9._-]+)?\Z")
+_MODULAR_RUN = re.compile(r"[0-9]{8}-[0-9]{6}-modular-torch\Z")
 _INSTANCE_ID = re.compile(r"[0-9]{1,20}\Z")
+_MAX_RUN_BUDGET_USD = 5.0
+_MAX_HOURLY_COST_USD = 0.60
+_MIN_TRANSFER_RESERVE_USD = 1.0
+_MIN_BILLING_GRACE_HOURS = 1.0
+_MODULAR_BUNDLE_FILES = (
+    "checkpoint/policy.npz",
+    "checkpoint/robot.xml",
+    "checkpoint/resolved_config.json",
+    "results/goal_bank.npz",
+    "results/evaluations.npz",
+    "results/replay.npz",
+    "results/final_eval.json",
+    "tracking/metrics.csv",
+    "tracking/run.jsonl",
+)
 
 
 def _host(value: str) -> str:
@@ -163,10 +179,16 @@ def destroy_window_seconds(*, max_cost: float = 5.0, hourly_cap: float = 0.60,
                            billing_grace_hours: float = 1.0) -> int:
     """Return a conservative runtime with transfer and one billed hour reserved."""
     values = (max_cost, hourly_cap, transfer_reserve, billing_grace_hours)
-    if not all(math.isfinite(value) for value in values):
+    if any(type(value) not in (int, float) or not math.isfinite(value) for value in values):
         raise ValueError("Budget, hourly cap, transfer reserve and billing grace must be finite.")
-    if max_cost <= 0 or hourly_cap <= 0 or transfer_reserve < 0 or billing_grace_hours < 0:
-        raise ValueError("Budget and hourly cap must be positive; reserves cannot be negative.")
+    if (max_cost <= 0 or max_cost > _MAX_RUN_BUDGET_USD
+            or hourly_cap <= 0 or hourly_cap > _MAX_HOURLY_COST_USD
+            or transfer_reserve < _MIN_TRANSFER_RESERVE_USD
+            or billing_grace_hours < _MIN_BILLING_GRACE_HOURS):
+        raise ValueError(
+            "Timer limits cannot exceed $5 total or $0.60/hour and must retain "
+            "at least $1 for transfer and one billing-hour cushion."
+        )
     hours = (max_cost - transfer_reserve) / hourly_cap - billing_grace_hours
     seconds = math.floor(hours * 60) * 60
     if seconds <= 0:
@@ -260,6 +282,8 @@ def schedule_destroy(instance_id: str, *, max_cost: float = 5.0,
         f"Description=Destroy Vast.ai instance {instance_id} at the Conti budget deadline\n\n"
         "[Service]\n"
         "Type=oneshot\n"
+        "Restart=on-failure\n"
+        "RestartSec=60s\n"
         f"ExecStart={cli} destroy instance {instance_id} --yes\n"
     )
     timer_text = (
@@ -267,6 +291,7 @@ def schedule_destroy(instance_id: str, *, max_cost: float = 5.0,
         f"Description=Budget deadline for Vast.ai instance {instance_id}\n\n"
         "[Timer]\n"
         f"OnCalendar={deadline.strftime('%Y-%m-%d %H:%M:%S UTC')}\n"
+        "AccuracySec=1s\n"
         "Persistent=true\n"
         f"Unit={unit}.service\n\n"
         "[Install]\n"
@@ -284,6 +309,12 @@ def schedule_destroy(instance_id: str, *, max_cost: float = 5.0,
             ["systemctl", "--user", "enable", "--now", f"{unit}.timer"],
             runner=runner,
         )
+        active = _systemd_user(
+            ["systemctl", "--user", "is-active", f"{unit}.timer"],
+            runner=runner,
+        )
+        if active.stdout.strip() != "active":
+            raise RuntimeError("Budget timer did not enter the active state.")
     except Exception:
         runner(
             ["systemctl", "--user", "disable", "--now", f"{unit}.timer"],
@@ -396,6 +427,73 @@ def validate_checkpoint(checkpoint: Path, *, expected_timestamp: str | None = No
     return {"timestamp": config_json["timestamp"], "algorithm": config_json["algo"]}
 
 
+def _regular_run_path(run_path: Path, relative: str) -> Path:
+    """Resolve one listed artifact beneath a run, rejecting links and special files."""
+    relative_path = PurePosixPath(relative)
+    if (relative_path.is_absolute() or not relative_path.parts
+            or any(part in ("", ".", "..") for part in relative_path.parts)
+            or relative_path.parts[0] not in {"checkpoint", "results", "tracking"}):
+        raise ValueError(f"Invalid modular artifact path: {relative}.")
+    path = run_path.joinpath(*relative_path.parts)
+    current = run_path
+    for part in relative_path.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError("Modular bundle transfer refuses symbolic links.")
+    if not path.is_file() or not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError(f"Modular run artifact is missing or not a regular file: {relative}.")
+    return path
+
+
+def validate_modular_run(run_path: Path, *, expected_run_id: str | None = None) -> dict:
+    """Validate the complete, non-pickle modular PPO bundle before publishing it."""
+    run_path = Path(run_path)
+    if run_path.is_symlink() or not run_path.is_dir():
+        raise ValueError("Modular run path must be a regular directory, not a link.")
+    run_id = expected_run_id or run_path.name
+    if not _MODULAR_RUN.fullmatch(run_id):
+        raise ValueError("Modular run directory must use a timestamp ending in '-modular-torch'.")
+
+    manifest_path = _regular_run_path(run_path, "checkpoint/manifest.json")
+    root_manifest_path = run_path / "run_manifest.json"
+    if root_manifest_path.is_symlink() or not root_manifest_path.is_file():
+        raise ValueError("Modular run is incomplete; missing regular file run_manifest.json.")
+    try:
+        checkpoint_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest = json.loads(root_manifest_path.read_text(encoding="utf-8"))
+        config_json = json.loads(
+            _regular_run_path(run_path, "checkpoint/resolved_config.json").read_text(encoding="utf-8")
+        )
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"Modular run metadata is incomplete or invalid: {error}") from error
+    if not all(isinstance(item, dict) for item in (checkpoint_manifest, manifest, config_json)):
+        raise ValueError("Modular run manifests and resolved config must be JSON objects.")
+    if type(manifest.get("schema_version")) is not int or manifest["schema_version"] != 1:
+        raise ValueError("Unsupported modular run manifest schema.")
+    if manifest.get("run_id") != run_id or config_json.get("run_id") != run_id:
+        raise ValueError("Modular run directory, manifest and resolved config disagree on run ID.")
+    profile_id = manifest.get("profile_id")
+    if not isinstance(profile_id, str) or not profile_id:
+        raise ValueError("Modular run manifest is missing profile_id.")
+    if checkpoint_manifest.get("profile_id", profile_id) != profile_id:
+        raise ValueError("Checkpoint and run manifests disagree on profile_id.")
+
+    files = manifest.get("files")
+    if not isinstance(files, dict):
+        raise ValueError("Modular run manifest must contain a files object.")
+    missing = [name for name in _MODULAR_BUNDLE_FILES if name not in files]
+    if missing:
+        raise ValueError("Modular run manifest is missing checksums for " + ", ".join(missing))
+    for relative, expected in files.items():
+        if not isinstance(relative, str) or not isinstance(expected, str) \
+                or not re.fullmatch(r"[0-9a-f]{64}", expected):
+            raise ValueError("Modular run manifest contains an invalid relative path or SHA-256.")
+        artifact = _regular_run_path(run_path, relative)
+        if _sha256(artifact) != expected:
+            raise ValueError(f"Modular run checksum mismatch: {relative}.")
+    return {"run_id": run_id, "profile_id": profile_id, "files_verified": len(files)}
+
+
 class LocalTransport:
     """Copy a run's checkpoint locally; useful for offline testing without rsync."""
 
@@ -413,6 +511,32 @@ class LocalTransport:
                 if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
                     raise ValueError("Checkpoint transfer refuses links and special files.")
         shutil.copytree(source, Path(destination_run) / "checkpoint", symlinks=False)
+
+    @staticmethod
+    def copy_run(source_run: Path, destination_run: Path) -> None:
+        """Copy the complete modular run after refusing links and special files."""
+        source = Path(source_run)
+        destination = Path(destination_run)
+        if source.is_symlink() or not source.is_dir():
+            raise ValueError("Modular run transfer requires a regular source directory.")
+        for component in ("checkpoint", "results", "tracking"):
+            directory = source / component
+            if directory.is_symlink() or not directory.is_dir():
+                raise ValueError(f"Modular run transfer is missing regular directory {component}.")
+            for parent, directories, files in os.walk(directory, followlinks=False):
+                for name in (*directories, *files):
+                    path = Path(parent) / name
+                    mode = path.lstat().st_mode
+                    if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                        raise ValueError("Modular run transfer refuses links and special files.")
+        destination.mkdir(parents=True, exist_ok=True)
+        for component in ("checkpoint", "results", "tracking"):
+            shutil.copytree(source / component, destination / component, symlinks=False)
+        run_manifest = source / "run_manifest.json"
+        if run_manifest.is_symlink() or not run_manifest.is_file() \
+                or not stat.S_ISREG(run_manifest.lstat().st_mode):
+            raise ValueError("Modular run transfer requires a regular run_manifest.json.")
+        shutil.copy2(run_manifest, destination / "run_manifest.json")
 
 
 class RsyncTransport:
@@ -434,6 +558,41 @@ class RsyncTransport:
             detail = (result.stderr or "").strip()
             raise RuntimeError(f"rsync failed with exit status {result.returncode}" + (f": {detail}" if detail else ""))
 
+    @staticmethod
+    def copy_run(host: str, remote_run: str, destination_run: Path) -> None:
+        """Copy the full modular run, keeping rsync on regular files/directories."""
+        host, remote_run = _host(host), _remote_path(remote_run, run_name=True)
+        destination = Path(destination_run)
+        destination.mkdir(parents=True, exist_ok=True)
+        for component in ("checkpoint", "results", "tracking"):
+            target = destination / component
+            target.mkdir(parents=True, exist_ok=False)
+            source = f"{host}:{remote_run.rstrip('/')}/{component}/"
+            result = subprocess.run(
+                ["rsync", "-rpt", "--secluded-args", "--partial", "--delay-updates",
+                 "--no-links", "--no-specials", "--no-devices", source, str(target) + "/"],
+                check=False, text=True, capture_output=True,
+            )
+            if result.returncode:
+                detail = (result.stderr or "").strip()
+                raise RuntimeError(
+                    f"rsync failed with exit status {result.returncode}"
+                    + (f": {detail}" if detail else "")
+                )
+        source_manifest = f"{host}:{remote_run.rstrip('/')}/run_manifest.json"
+        result = subprocess.run(
+            ["rsync", "-pt", "--secluded-args", "--partial", "--delay-updates",
+             "--no-links", "--no-specials", "--no-devices", source_manifest,
+             str(destination / "run_manifest.json")],
+            check=False, text=True, capture_output=True,
+        )
+        if result.returncode:
+            detail = (result.stderr or "").strip()
+            raise RuntimeError(
+                f"rsync failed with exit status {result.returncode}"
+                + (f": {detail}" if detail else "")
+            )
+
 
 def fetch(*, source_run: Path | None = None, host: str | None = None,
           remote_run: str | None = None, output_root: Path | None = None,
@@ -444,34 +603,54 @@ def fetch(*, source_run: Path | None = None, host: str | None = None,
             raise ValueError("Use either --source or --host with --remote-run.")
         source_run = Path(source_run).expanduser().resolve()
         run_name = source_run.name
-        copier = transport or LocalTransport()
-        copy = lambda destination: copier.copy_checkpoint(source_run, destination)
     else:
         if host is None or remote_run is None:
             raise ValueError("Fetch needs --source or both --host and --remote-run.")
         host = _host(host)
         remote_run = _remote_path(remote_run, run_name=True)
         run_name = PurePosixPath(remote_run).name
-        copier = transport or RsyncTransport()
-        copy = lambda destination: copier.copy_checkpoint(host, remote_run, destination)
     if not _RUN.fullmatch(run_name):
         raise ValueError("Source run directory must use a Conti timestamp name.")
+    modular = bool(_MODULAR_RUN.fullmatch(run_name))
+    if source_run is not None:
+        copier = transport or LocalTransport()
+        if modular:
+            copy = lambda destination: copier.copy_run(source_run, destination)
+        else:
+            copy = lambda destination: copier.copy_checkpoint(source_run, destination)
+    else:
+        copier = transport or RsyncTransport()
+        if modular:
+            copy = lambda destination: copier.copy_run(host, remote_run, destination)
+        else:
+            copy = lambda destination: copier.copy_checkpoint(host, remote_run, destination)
 
     root = Path(output_root) if output_root is not None else project_path("logs/conti")
     root.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     target = root / f"{run_name}-vast-{stamp}-{uuid.uuid4().hex[:8]}"
     with tempfile.TemporaryDirectory(prefix=".conti-vast-stage-", dir=root) as temporary:
-        staged = Path(temporary) / "run"
+        staged = Path(temporary) / run_name
         staged.mkdir()
         copy(staged)
-        verified = validate_checkpoint(staged / "checkpoint", expected_timestamp=run_name)
-        transfer_note = {
-            "source_run": run_name,
-            "snapshot_utc": datetime.now(timezone.utc).isoformat(),
-            "checkpoint_only": True,
-            "verified_timestamp": verified["timestamp"],
-        }
+        if modular:
+            verified = validate_modular_run(staged, expected_run_id=run_name)
+            transfer_note = {
+                "source_run": run_name,
+                "snapshot_utc": datetime.now(timezone.utc).isoformat(),
+                "checkpoint_only": False,
+                "bundle_directories": ["checkpoint", "results", "tracking"],
+                "verified_files": verified["files_verified"],
+                "profile_id": verified["profile_id"],
+            }
+        else:
+            verified = validate_checkpoint(staged / "checkpoint", expected_timestamp=run_name)
+            transfer_note = {
+                "source_run": run_name,
+                "snapshot_utc": datetime.now(timezone.utc).isoformat(),
+                "checkpoint_only": True,
+                "verified_timestamp": verified["timestamp"],
+            }
         (staged / "transfer.json").write_text(json.dumps(transfer_note, indent=2) + "\n")
         if target.exists():
             raise FileExistsError(f"Refusing to overwrite an existing local run: {target}")

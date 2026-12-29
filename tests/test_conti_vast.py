@@ -50,6 +50,49 @@ def make_run(root: Path, timestamp="20261228-120000") -> Path:
     return run
 
 
+def make_modular_run(root: Path, run_id="20261229-120000-modular-torch") -> Path:
+    run = root / run_id
+    checkpoint, results, tracking = (run / "checkpoint", run / "results", run / "tracking")
+    checkpoint.mkdir(parents=True)
+    results.mkdir()
+    tracking.mkdir()
+    artifacts = {
+        "checkpoint/policy.npz": b"policy archive fixture",
+        "checkpoint/robot.xml": b"<mujoco model='fixture'/>\n",
+        "checkpoint/resolved_config.json": json.dumps({"run_id": run_id}).encode() + b"\n",
+        "results/goal_bank.npz": b"goal bank fixture",
+        "results/evaluations.npz": b"evaluation fixture",
+        "results/replay.npz": b"replay fixture",
+        "results/final_eval.json": b"{}\n",
+        "tracking/metrics.csv": b"step,reward\n0,0\n",
+        "tracking/run.jsonl": b'{"event":"complete"}\n',
+    }
+    for relative, content in artifacts.items():
+        (run / relative).write_bytes(content)
+    profile_id = "four_module_glass_trial"
+    checkpoint_manifest = {
+        "schema_version": 1,
+        "run_id": run_id,
+        "profile_id": profile_id,
+        "files": {
+            name.removeprefix("checkpoint/"): hashlib.sha256((run / name).read_bytes()).hexdigest()
+            for name in artifacts if name.startswith("checkpoint/")
+        },
+    }
+    (checkpoint / "manifest.json").write_text(json.dumps(checkpoint_manifest) + "\n")
+    files = {
+        name: hashlib.sha256((run / name).read_bytes()).hexdigest()
+        for name in artifacts
+    }
+    (run / "run_manifest.json").write_text(json.dumps({
+        "schema_version": 1,
+        "run_id": run_id,
+        "profile_id": profile_id,
+        "files": files,
+    }) + "\n")
+    return run
+
+
 class ContiVastTests(unittest.TestCase):
     def test_local_fetch_publishes_new_rr_compatible_snapshot(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -86,6 +129,50 @@ class ContiVastTests(unittest.TestCase):
                 vast.fetch(source_run=source, output_root=output)
 
             self.assertEqual(list(output.iterdir()), [])
+
+    def test_modular_fetch_publishes_and_verifies_full_run_bundle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            source = make_modular_run(base / "remote")
+            output = base / "logs" / "conti"
+
+            published = vast.fetch(source_run=source, output_root=output)
+
+            self.assertTrue((published / "checkpoint/policy.npz").is_file())
+            self.assertTrue((published / "results/goal_bank.npz").is_file())
+            self.assertTrue((published / "results/evaluations.npz").is_file())
+            self.assertTrue((published / "results/replay.npz").is_file())
+            self.assertTrue((published / "tracking/metrics.csv").is_file())
+            self.assertTrue((published / "tracking/run.jsonl").is_file())
+            note = json.loads((published / "transfer.json").read_text())
+            self.assertFalse(note["checkpoint_only"])
+            self.assertEqual(note["verified_files"], 9)
+            self.assertEqual(
+                vast.validate_modular_run(published, expected_run_id=source.name)["run_id"],
+                source.name,
+            )
+
+    def test_modular_fetch_rejects_a_changed_goal_bank_before_publish(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            source = make_modular_run(base / "remote")
+            (source / "results/goal_bank.npz").write_bytes(b"changed after manifest")
+            output = base / "logs" / "conti"
+
+            with self.assertRaisesRegex(ValueError, "checksum mismatch: results/goal_bank.npz"):
+                vast.fetch(source_run=source, output_root=output)
+            self.assertEqual(list(output.iterdir()), [])
+
+    def test_modular_validator_rejects_manifest_paths_outside_the_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = make_modular_run(Path(directory) / "remote")
+            manifest_path = run / "run_manifest.json"
+            manifest = json.loads(manifest_path.read_text())
+            manifest["files"]["../escape"] = "0" * 64
+            manifest_path.write_text(json.dumps(manifest))
+
+            with self.assertRaisesRegex(ValueError, "Invalid modular artifact path"):
+                vast.validate_modular_run(run)
 
     def test_in_progress_manifest_blocks_publish(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -151,6 +238,23 @@ class ContiVastTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "links and special files"):
                 vast.LocalTransport.copy_checkpoint(source, base / "stage")
 
+    @patch("robots.conti.vast.subprocess.run")
+    def test_rsync_transport_copies_all_modular_bundle_parts_without_links(self, run):
+        run.return_value.returncode = 0
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / "stage"
+            vast.RsyncTransport.copy_run(
+                "vast-profile", "/srv/lama/logs/conti/20261229-120000-modular-torch", destination)
+        self.assertEqual(run.call_count, 4)
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertIn("vast-profile:/srv/lama/logs/conti/20261229-120000-modular-torch/checkpoint/", commands[0])
+        self.assertIn("vast-profile:/srv/lama/logs/conti/20261229-120000-modular-torch/results/", commands[1])
+        self.assertIn("vast-profile:/srv/lama/logs/conti/20261229-120000-modular-torch/tracking/", commands[2])
+        self.assertIn("run_manifest.json", commands[3][-2])
+        self.assertTrue(all("--no-links" in command and "--no-specials" in command
+                            and "--no-devices" in command for command in commands))
+        self.assertTrue(all(not call.kwargs.get("shell", False) for call in run.call_args_list))
+
     @patch("robots.conti.vast._ssh")
     def test_status_returns_dead_pane_exit_and_recent_log(self, ssh):
         ssh.return_value.stdout = "1 0\nSmoke check passed.\n"
@@ -203,6 +307,10 @@ class ContiVastTests(unittest.TestCase):
         self.assertEqual(vast.destroy_window_seconds(), 5 * 3600 + 40 * 60)
         with self.assertRaisesRegex(ValueError, "too small"):
             vast.destroy_window_seconds(max_cost=1.0, hourly_cap=0.60, transfer_reserve=1.0)
+        with self.assertRaisesRegex(ValueError, "cannot exceed"):
+            vast.destroy_window_seconds(max_cost=5.01)
+        with self.assertRaisesRegex(ValueError, "cannot exceed"):
+            vast.destroy_window_seconds(hourly_cap=0.61)
 
     def test_schedule_destroy_writes_exact_instance_persistent_units(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -215,24 +323,29 @@ class ContiVastTests(unittest.TestCase):
 
             def runner(command, **kwargs):
                 calls.append(command)
-                return subprocess.CompletedProcess(command, 0, stdout="yes\n", stderr="")
+                stdout = "active\n" if command[:3] == ["systemctl", "--user", "is-active"] else "yes\n"
+                return subprocess.CompletedProcess(command, 0, stdout=stdout, stderr="")
 
             now = datetime(2026, 12, 29, 12, 0, 0, tzinfo=timezone.utc)
             result = vast.schedule_destroy(
-                "123456", max_cost=2.0, hourly_cap=1.0,
-                transfer_reserve=0.25, billing_grace_hours=0.25,
+                "123456", max_cost=2.0, hourly_cap=0.60,
+                transfer_reserve=1.0, billing_grace_hours=1.0,
                 unit_dir=unit_dir, cli_path=cli, now=now, runner=runner,
             )
 
             service = unit_dir / "conti-vast-destroy-123456.service"
             timer = unit_dir / "conti-vast-destroy-123456.timer"
-            self.assertEqual(result["deadline"], datetime(2026, 12, 29, 13, 30, 0, tzinfo=timezone.utc))
+            self.assertEqual(result["deadline"], datetime(2026, 12, 29, 12, 40, 0, tzinfo=timezone.utc))
             self.assertIn("destroy instance 123456 --yes", service.read_text())
-            self.assertIn("OnCalendar=2026-12-29 13:30:00 UTC", timer.read_text())
+            self.assertIn("Restart=on-failure", service.read_text())
+            self.assertIn("RestartSec=60s", service.read_text())
+            self.assertIn("OnCalendar=2026-12-29 12:40:00 UTC", timer.read_text())
+            self.assertIn("AccuracySec=1s", timer.read_text())
             self.assertIn("Persistent=true", timer.read_text())
             self.assertEqual(service.stat().st_mode & 0o777, 0o600)
             self.assertEqual(timer.stat().st_mode & 0o777, 0o600)
             self.assertIn(["systemctl", "--user", "enable", "--now", "conti-vast-destroy-123456.timer"], calls)
+            self.assertIn(["systemctl", "--user", "is-active", "conti-vast-destroy-123456.timer"], calls)
 
     def test_schedule_destroy_rejects_non_numeric_id_before_systemd(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -264,6 +377,23 @@ class ContiVastTests(unittest.TestCase):
             self.assertFalse((unit_dir / "conti-vast-destroy-777.service").exists())
             self.assertFalse((unit_dir / "conti-vast-destroy-777.timer").exists())
             self.assertIn(["systemctl", "--user", "disable", "--now", "conti-vast-destroy-777.timer"], calls)
+
+    def test_schedule_destroy_refuses_an_inactive_timer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            unit_dir, cli = base / "units", base / "vastai"
+            cli.write_text("#!/bin/sh\nexit 0\n")
+            cli.chmod(0o755)
+
+            def runner(command, **kwargs):
+                stdout = "inactive\n" if command[:3] == ["systemctl", "--user", "is-active"] else "yes\n"
+                return subprocess.CompletedProcess(command, 0, stdout=stdout, stderr="")
+
+            with self.assertRaisesRegex(RuntimeError, "did not enter the active state"):
+                vast.schedule_destroy("778", unit_dir=unit_dir, cli_path=cli,
+                                      runner=runner, require_linger=False)
+            self.assertFalse((unit_dir / "conti-vast-destroy-778.service").exists())
+            self.assertFalse((unit_dir / "conti-vast-destroy-778.timer").exists())
 
     @patch("robots.conti.vast._ssh")
     @patch("sys.argv", [
