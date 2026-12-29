@@ -29,11 +29,11 @@
     "dual_imu": false,
     "imu_boundary": 2,
     "sensor_dr": {
-      "accelerometer_noise_std": 0.02,
-      "gyro_noise_std": 0.005,
-      "accelerometer_bias_std": 0.01,
-      "gyro_bias_std": 0.002,
-      "gain_std": 0.01
+      "accelerometer_noise_std": 0.0,
+      "gyro_noise_std": 0.0,
+      "accelerometer_bias_std": 0.0,
+      "gyro_bias_std": 0.0,
+      "gain_std": 0.0
     }
   },
   "reward": {

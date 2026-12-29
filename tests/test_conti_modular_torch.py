@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import importlib.util
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -18,6 +19,7 @@ from robots.conti.modular_torch_env import (
     ModularTorchEnv,
     ModularVectorEnv,
     ObservationLayout,
+    WarpTorchVectorEnv,
     build_goal_bank,
     load_goal_bank,
     save_goal_bank,
@@ -133,6 +135,100 @@ class ModularTorchEnvironmentTests(unittest.TestCase):
             self.assertIn("terminal_observation", info)
             self.assertEqual(info["terminal_observation"].shape, (21,))
             self.assertIn("reset_info", info)
+
+    @unittest.skipUnless(importlib.util.find_spec("mujoco_warp") is not None
+                         and importlib.util.find_spec("warp") is not None,
+                         "optional MuJoCo-Warp dependencies are unavailable")
+    def test_warp_vector_adapter_resets_and_keeps_terminal_state(self):
+        import torch
+
+        from robots.conti.warp_backend_contract import create_modular_backends
+        from robots.conti.modular_train import (
+            ActorCritic, TorchRunningNormalizer, _collect_rollout, _ppo_update,
+        )
+
+        model, _ = self._model_and_profile()
+        bank = self._small_bank(model)
+        config = load_config()
+        config["max_episode_steps"] = 1
+        config["hold_steps"] = 2
+        config["goal_bank"]["minimum_goal_start_distance_m"] = 0.01
+        _cpu, backend = create_modular_backends(
+            self.profile_path, worlds=2, warp_device="cpu",
+            policy_period_s=config["control_timestep_s"])
+        env = WarpTorchVectorEnv(
+            backend, backend.model, backend.profile, config, bank,
+            count=2, seed=41, split="train")
+        observations = env.reset()
+        self.assertEqual(tuple(observations.shape), (2, 21))
+        self.assertEqual(observations.dtype, torch.float32)
+        next_obs, rewards, terminated, truncated, infos, terminal_obs = env.step_torch(
+            torch.zeros((2, 4), dtype=torch.float32))
+        self.assertEqual(tuple(next_obs.shape), (2, 21))
+        self.assertEqual(tuple(terminal_obs.shape), (2, 21))
+        self.assertEqual(tuple(rewards.shape), (2,))
+        self.assertTrue(bool(torch.isfinite(rewards).all()))
+        self.assertTrue(bool((terminated | truncated).all()))
+        self.assertTrue(all("distance_m" in info for info in infos))
+        self.assertEqual(tuple(backend.torch_state_views()["target_xyz"].shape), (2, 3))
+        config["ppo"].update(n_steps=2, batch_size=2, n_epochs=1)
+        policy = ActorCritic(21, 4, config["network"])
+        normalizer = TorchRunningNormalizer(21, torch.device("cpu"))
+        normalizer.update(next_obs)
+        rollout, _, stats = _collect_rollout(
+            policy, normalizer, env, config, torch.device("cpu"), next_obs)
+        self.assertEqual(tuple(rollout["observations"].shape), (4, 21))
+        self.assertEqual(len(stats["episodes"]), 4)
+        optimizer = torch.optim.Adam(policy.parameters(), lr=3e-4)
+        self.assertEqual(len(_ppo_update(policy, optimizer, rollout, config,
+                                         torch.device("cpu"))), 3)
+
+    @unittest.skipUnless(importlib.util.find_spec("mujoco_warp") is not None
+                         and importlib.util.find_spec("warp") is not None,
+                         "optional MuJoCo-Warp dependencies are unavailable")
+    def test_warp_matches_cpu_policy_step_for_single_and_dual_imu(self):
+        import torch
+
+        from robots.conti.warp_backend_contract import create_modular_backends
+
+        for dual in (False, True):
+            with self.subTest(dual_imu=dual):
+                model, profile = self._model_and_profile(dual=dual)
+                bank = self._small_bank(model)
+                config = load_config()
+                config["observation"]["dual_imu"] = dual
+                config["observation"]["sensor_dr"] = {
+                    "accelerometer_noise_std": 0.0,
+                    "gyro_noise_std": 0.0,
+                    "accelerometer_bias_std": 0.0,
+                    "gyro_bias_std": 0.0,
+                    "gain_std": 0.0,
+                }
+                _cpu, backend = create_modular_backends(
+                    self.profile_path, worlds=1, warp_device="cpu",
+                    policy_period_s=config["control_timestep_s"],
+                    imu_boundary=2 if dual else None)
+                warp_env = WarpTorchVectorEnv(
+                    backend, backend.model, backend.profile, config, bank,
+                    count=1, seed=71, split="train")
+                start_index = int(warp_env._start_indices[0])
+                target_index = int(warp_env._target_indices[0])
+                cpu_env = ModularTorchEnv(model, profile, config, bank,
+                                          seed=71, split="train")
+                cpu_obs, _ = cpu_env.reset(
+                    options={"start_index": start_index, "target_index": target_index})
+                warp_obs = warp_env.reset().detach().cpu().numpy()[0]
+                np.testing.assert_allclose(warp_obs, cpu_obs, rtol=2e-4, atol=2e-4)
+
+                action = np.asarray([0.3, -0.1, 0.2, 0.0], dtype=np.float32)
+                cpu_next, cpu_reward, _, _, cpu_info = cpu_env.step(action)
+                warp_next, warp_reward, _, _, warp_infos, _ = warp_env.step_torch(
+                    torch.as_tensor(action[None, :], dtype=torch.float32))
+                np.testing.assert_allclose(
+                    warp_next[0].detach().cpu().numpy(), cpu_next, rtol=3e-4, atol=3e-4)
+                self.assertAlmostEqual(float(warp_reward[0]), cpu_reward, delta=3e-4)
+                self.assertAlmostEqual(warp_infos[0].get("distance_m", cpu_info["distance_m"]),
+                                       cpu_info["distance_m"], delta=3e-4)
 
 
 if __name__ == "__main__":

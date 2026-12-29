@@ -33,6 +33,7 @@ from robots.conti.modular_torch_config import load_config, resolve_profile_path,
 from robots.conti.modular_torch_env import (
     ModularTorchEnv,
     ModularVectorEnv,
+    WarpTorchVectorEnv,
     build_goal_bank,
     load_goal_bank,
     save_goal_bank,
@@ -86,6 +87,49 @@ class RunningNormalizer:
     def load_state(self, state: dict) -> None:
         self.mean = np.asarray(state["mean"], dtype=np.float64).copy()
         self.var = np.asarray(state["var"], dtype=np.float64).copy()
+        self.count = float(state["count"])
+
+
+class TorchRunningNormalizer:
+    """Welford observation statistics kept on the policy device."""
+
+    def __init__(self, size: int, device: torch.device):
+        self.device = torch.device(device)
+        self.mean = torch.zeros(size, dtype=torch.float64, device=self.device)
+        self.var = torch.ones(size, dtype=torch.float64, device=self.device)
+        self.count = 1e-4
+
+    def update(self, values) -> None:
+        batch = torch.as_tensor(values, dtype=torch.float64, device=self.device).reshape(-1, self.mean.numel())
+        if batch.shape[0] == 0:
+            return
+        batch_mean = batch.mean(dim=0)
+        batch_var = batch.var(dim=0, unbiased=False)
+        batch_count = int(batch.shape[0])
+        delta = batch_mean - self.mean
+        total = self.count + batch_count
+        new_mean = self.mean + delta * (batch_count / total)
+        m_a = self.var * self.count
+        m_b = batch_var * batch_count
+        m2 = m_a + m_b + torch.square(delta) * self.count * batch_count / total
+        self.mean = new_mean
+        self.var = torch.clamp(m2 / total, min=1e-8)
+        self.count = total
+
+    def normalize(self, values):
+        tensor = torch.as_tensor(values, dtype=torch.float32, device=self.device)
+        mean = self.mean.to(torch.float32)
+        var = self.var.to(torch.float32)
+        return torch.clamp((tensor - mean) / torch.sqrt(var + 1e-8), -10.0, 10.0)
+
+    def state(self) -> dict:
+        return {"mean": self.mean.detach().cpu().numpy().copy(),
+                "var": self.var.detach().cpu().numpy().copy(),
+                "count": float(self.count)}
+
+    def load_state(self, state: dict) -> None:
+        self.mean = torch.as_tensor(state["mean"], dtype=torch.float64, device=self.device).clone()
+        self.var = torch.as_tensor(state["var"], dtype=torch.float64, device=self.device).clone()
         self.count = float(state["count"])
 
 
@@ -189,19 +233,20 @@ def _save_policy(path: Path, model: ActorCritic, normalizer: RunningNormalizer,
                  config: dict, observation_size: int) -> None:
     arrays = {f"state__{name}": tensor.detach().cpu().numpy()
               for name, tensor in model.state_dict().items()}
+    normalized_state = normalizer.state()
     metadata = {
         "schema_version": 1,
         "observation_size": int(observation_size),
         "action_size": 4,
         "network": config["network"],
         "observation_mode": "dual_imu" if config["observation"]["dual_imu"] else "single_imu",
-        "normalizer_count": normalizer.count,
+        "normalizer_count": float(normalized_state["count"]),
         "seed": config["seed"],
         "run_id": config["run_id"],
     }
-    arrays["normalizer_mean"] = normalizer.mean.copy()
-    arrays["normalizer_var"] = normalizer.var.copy()
-    arrays["normalizer_count"] = np.asarray(normalizer.count, dtype=np.float64)
+    arrays["normalizer_mean"] = np.asarray(normalized_state["mean"], dtype=np.float64).copy()
+    arrays["normalizer_var"] = np.asarray(normalized_state["var"], dtype=np.float64).copy()
+    arrays["normalizer_count"] = np.asarray(normalized_state["count"], dtype=np.float64)
     arrays["metadata_json"] = np.asarray(json.dumps(metadata, sort_keys=True), dtype="U")
     _save_npz(path, arrays)
 
@@ -217,7 +262,8 @@ def _load_policy(path: Path, config: dict, observation_size: int, device: torch.
         state = {key.removeprefix("state__"): torch.as_tensor(archive[key].copy(), device=device)
                  for key in archive.files if key.startswith("state__")}
         model.load_state_dict(state, strict=True)
-        normalizer = RunningNormalizer(observation_size)
+        normalizer = (TorchRunningNormalizer(observation_size, device)
+                      if device.type == "cuda" else RunningNormalizer(observation_size))
         normalizer.load_state({"mean": archive["normalizer_mean"].copy(),
                                "var": archive["normalizer_var"].copy(),
                                "count": float(archive["normalizer_count"])})
@@ -332,7 +378,10 @@ def _evaluate(model: ActorCritic, normalizer: RunningNormalizer, physics_model, 
         steps = 0
         while True:
             normalized = normalizer.normalize(obs)
-            tensor = torch.as_tensor(normalized[None, :], dtype=torch.float32, device=device)
+            if isinstance(normalized, torch.Tensor):
+                tensor = normalized.reshape(1, -1)
+            else:
+                tensor = torch.as_tensor(normalized[None, :], dtype=torch.float32, device=device)
             with torch.no_grad():
                 action = model.deterministic(tensor).cpu().numpy()[0]
             next_obs, reward, terminated, truncated, info = env.step(action)
@@ -444,6 +493,8 @@ def _ppo_update(model: ActorCritic, optimizer, rollout: dict, config: dict, devi
 
 
 def _collect_rollout(model, normalizer, vector_env, config, device, obs):
+    if getattr(vector_env, "is_torch", False):
+        return _collect_torch_rollout(model, normalizer, vector_env, config, device, obs)
     count = vector_env.num_envs
     n_steps = int(config["ppo"]["n_steps"])
     obs_size = vector_env.observation_size
@@ -506,6 +557,64 @@ def _collect_rollout(model, normalizer, vector_env, config, device, obs):
     return rollout, obs, {"rewards": train_rewards, "episodes": episodes}
 
 
+def _collect_torch_rollout(model, normalizer, vector_env, config, device, obs):
+    """Collect a GPU Warp rollout without copying per-transition arrays to CPU."""
+    count = vector_env.num_envs
+    n_steps = int(config["ppo"]["n_steps"])
+    obs_size = vector_env.observation_size
+    action_size = vector_env.action_size
+    shape = (n_steps, count)
+    observations = torch.empty((*shape, obs_size), dtype=torch.float32, device=device)
+    raw_actions = torch.empty((*shape, action_size), dtype=torch.float32, device=device)
+    log_probs = torch.empty(shape, dtype=torch.float32, device=device)
+    values = torch.empty(shape, dtype=torch.float32, device=device)
+    rewards = torch.empty(shape, dtype=torch.float32, device=device)
+    bootstraps = torch.empty(shape, dtype=torch.float32, device=device)
+    dones = torch.empty(shape, dtype=torch.bool, device=device)
+    train_rewards = []
+    episodes = []
+    for t in range(n_steps):
+        normalized = normalizer.normalize(obs)
+        with torch.no_grad():
+            action_tensor, raw_tensor, logp_tensor, value_tensor = model.sample(normalized)
+        next_obs, reward, terminated, truncated, infos, terminal_obs = vector_env.step_torch(action_tensor)
+        normalizer.update(next_obs)
+        with torch.no_grad():
+            next_value = model.value(normalizer.normalize(next_obs))
+            terminal_value = model.value(normalizer.normalize(terminal_obs))
+            bootstrap = torch.where(truncated, terminal_value, next_value)
+            bootstrap = torch.where(terminated, torch.zeros_like(bootstrap), bootstrap)
+        observations[t] = normalized
+        raw_actions[t] = raw_tensor
+        log_probs[t] = logp_tensor
+        values[t] = value_tensor
+        rewards[t] = reward
+        bootstraps[t] = bootstrap
+        dones[t] = terminated | truncated
+        train_rewards.append(float(reward.mean().detach().cpu()))
+        episodes.extend(info for info in infos if info)
+        obs = next_obs
+
+    advantages = torch.zeros_like(rewards)
+    gae = torch.zeros(count, dtype=torch.float32, device=device)
+    gamma = float(config["ppo"]["gamma"])
+    lam = float(config["ppo"]["gae_lambda"])
+    for t in range(n_steps - 1, -1, -1):
+        delta = rewards[t] + gamma * bootstraps[t] - values[t]
+        continuation = 1.0 - dones[t].float()
+        gae = delta + gamma * lam * continuation * gae
+        advantages[t] = gae
+    returns = advantages + values
+    rollout = {
+        "observations": observations.reshape(-1, obs_size),
+        "raw_actions": raw_actions.reshape(-1, action_size),
+        "log_probs": log_probs.reshape(-1),
+        "returns": returns.reshape(-1),
+        "advantages": advantages.reshape(-1),
+    }
+    return rollout, obs, {"rewards": train_rewards, "episodes": episodes}
+
+
 def _write_metrics_csv(path: Path, rows: list[dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as stream:
@@ -529,7 +638,76 @@ def _smoke_config(config: dict) -> dict:
     return config
 
 
-def _prepare_run(config: dict, run_dir: Path, checkpoint: Path, results: Path):
+def _load_reusable_bank(path: Path, config: dict, model) -> object:
+    """Load a previously measured bank only with matching, checked model provenance."""
+    path = path.resolve()
+    if path.name != "goal_bank.npz" or path.parent.name != "results":
+        raise ValueError("--reuse-bank expects a run's results/goal_bank.npz path.")
+    source_run = path.parent.parent
+    source_config_path = source_run / "resolved_config.json"
+    source_xml = source_run / "checkpoint" / "robot.xml"
+    source_checkpoint_manifest = source_run / "checkpoint" / "manifest.json"
+    for required in (source_config_path, source_xml, source_checkpoint_manifest, path):
+        if not required.is_file():
+            raise FileNotFoundError(f"Reusable bank source artifact is missing: {required}")
+    source_config = json.loads(source_config_path.read_text(encoding="utf-8"))
+    checkpoint_manifest = json.loads(source_checkpoint_manifest.read_text(encoding="utf-8"))
+    for relative, expected in checkpoint_manifest.get("files", {}).items():
+        artifact = source_run / "checkpoint" / relative
+        if not artifact.is_file() or _sha256(artifact) != expected:
+            raise ValueError(f"Reusable bank source checkpoint checksum mismatch: {artifact}")
+    expected_bank_hash = source_config.get("goal_bank_artifact_sha256")
+    if not expected_bank_hash:
+        raise ValueError("Reusable bank source has no recorded goal-bank SHA-256.")
+    if _sha256(path) != expected_bank_hash:
+        raise ValueError("Reusable goal bank SHA-256 does not match its resolved config.")
+    if _sha256(source_xml) != source_config.get("snapshot_xml_sha256"):
+        raise ValueError("Reusable bank source XML checksum does not match its resolved config.")
+    for key in ("profile_id", "snapshot_xml_sha256", "source_profile_sha256", "goal_bank"):
+        if source_config.get(key) != config.get(key):
+            raise ValueError(f"Reusable bank source {key} does not match this run.")
+
+    bank = load_goal_bank(path)
+    summary = source_config.get("goal_bank_summary", {})
+    expected_counts = (int(config["goal_bank"]["train_cells"]),
+                       int(config["goal_bank"]["validation_cells"]),
+                       int(config["goal_bank"]["test_cells"]))
+    if tuple(len(getattr(bank, name)) for name in ("train", "validation", "test")) != expected_counts:
+        raise ValueError("Reusable goal-bank split counts do not match this run's config.")
+    candidate_count = len(config["goal_bank"]["torque_levels_nm"]) ** int(model.nu)
+    if bank.candidate_count != candidate_count:
+        raise ValueError("Reusable goal-bank candidate count does not match this run's model/config.")
+    for key, actual in (("candidate_count", bank.candidate_count),
+                        ("stable_count", bank.stable_count),
+                        ("unique_cell_count", bank.unique_count),
+                        ("train_cells", len(bank.train)),
+                        ("validation_cells", len(bank.validation)),
+                        ("test_cells", len(bank.test)),
+                        ("split_seed", config["goal_bank"]["split_seed"]),
+                        ("cell_size_m", config["goal_bank"]["cell_size_m"])):
+        if summary.get(key) != actual:
+            raise ValueError(f"Reusable goal-bank {key} summary does not match its saved data.")
+    if bank.unique_count < sum(expected_counts):
+        raise ValueError("Reusable goal bank does not contain enough unique measured cells.")
+    cell_splits = [set(pose.cell for pose in getattr(bank, name))
+                   for name in ("train", "validation", "test")]
+    if (len(cell_splits[0]) != expected_counts[0] or len(cell_splits[1]) != expected_counts[1]
+            or len(cell_splits[2]) != expected_counts[2]
+            or cell_splits[0] & cell_splits[1] or cell_splits[0] & cell_splits[2]
+            or cell_splits[1] & cell_splits[2]):
+        raise ValueError("Reusable goal-bank target cells are duplicated or overlap across splits.")
+    for split in (bank.train, bank.validation, bank.test):
+        for pose in split:
+            if (pose.qpos.shape != (model.nq,) or pose.qvel.shape != (model.nv,)
+                    or pose.ctrl.shape != (model.nu,) or pose.tcp_m.shape != (3,)
+                    or not all(np.isfinite(value).all()
+                               for value in (pose.qpos, pose.qvel, pose.ctrl, pose.tcp_m))):
+                raise ValueError("Reusable goal bank contains an invalid measured pose.")
+    return bank
+
+
+def _prepare_run(config: dict, run_dir: Path, checkpoint: Path, results: Path,
+                 reuse_goal_bank_path: Path | None = None):
     model, data, profile, profile_path, boundary = _profile_model(config)
     xml_text = experimental_profile.generate_profile_xml(profile, imu_boundary=boundary)
     (checkpoint / "robot.xml").write_text(xml_text, encoding="utf-8")
@@ -579,10 +757,13 @@ def _prepare_run(config: dict, run_dir: Path, checkpoint: Path, results: Path):
     config["source_profile_sha256"] = _sha256(profile_path)
     config["snapshot_xml_sha256"] = _sha256(checkpoint / "robot.xml")
     config["code_revision"] = _git_revision()
-    bank = build_goal_bank(model, profile, config,
-                           progress=lambda done, total, unique, rejected: print(
-                               f"goal bank {done}/{total}: {unique} stable cells, rejected={rejected}")
-                           if done % max(1, total // 10) == 0 or done == total else None)
+    if reuse_goal_bank_path is None:
+        bank = build_goal_bank(model, profile, config,
+                               progress=lambda done, total, unique, rejected: print(
+                                   f"goal bank {done}/{total}: {unique} stable cells, rejected={rejected}")
+                               if done % max(1, total // 10) == 0 or done == total else None)
+    else:
+        bank = _load_reusable_bank(reuse_goal_bank_path, config, model)
     config["goal_bank_summary"] = {
         "candidate_count": bank.candidate_count,
         "stable_count": bank.stable_count,
@@ -595,39 +776,86 @@ def _prepare_run(config: dict, run_dir: Path, checkpoint: Path, results: Path):
         "split_seed": config["goal_bank"]["split_seed"],
         "cell_size_m": config["goal_bank"]["cell_size_m"],
     }
+    save_goal_bank(results / "goal_bank.npz", bank)
+    config["goal_bank_artifact_sha256"] = _sha256(results / "goal_bank.npz")
     _write_json(run_dir / "resolved_config.json", config)
     _write_json(checkpoint / "resolved_config.json", config)
-    save_goal_bank(results / "goal_bank.npz", bank)
     return model, profile, bank
 
 
-def train(config: dict, *, bank_only: bool = False) -> Path:
+def train(config: dict, *, bank_only: bool = False,
+          reuse_goal_bank_path: Path | None = None) -> Path:
     validate_config(config)
-    if config["device"] == "cuda":
-        raise NotImplementedError(
-            "CUDA training is not available in the CPU milestone. A Warp-batched physics backend "
-            "must be selected before this option can be enabled."
-        )
     _seed_everything(int(config["seed"]), config["device"])
     torch.set_num_threads(int(config.get("torch_num_threads", 1)))
     device = torch.device(config["device"])
+    if device.type == "cuda" and not torch.cuda.is_available():
+        raise ValueError("device='cuda' was requested but CUDA is unavailable to PyTorch.")
     run_dir, checkpoint_dir, results_dir, tracking_dir = _run_directories(config)
     print(f"Run {config['run_id']} → {run_dir}")
-    physics_model, profile, bank = _prepare_run(config, run_dir, checkpoint_dir, results_dir)
+    physics_model, profile, bank = _prepare_run(
+        config, run_dir, checkpoint_dir, results_dir,
+        reuse_goal_bank_path=reuse_goal_bank_path)
     if bank_only:
         _save_manifests(run_dir, config, final=False)
         print(f"Measured target bank written to {results_dir / 'goal_bank.npz'}")
         return run_dir
     if int(config["ppo"]["eval_episodes"]) != len(bank.validation):
         raise ValueError("ppo.eval_episodes must equal the number of measured validation cells.")
-    if int(config["num_envs"]) > len(bank.train):
-        raise ValueError("num_envs may not exceed the number of measured training start cells.")
 
-    vector_env = ModularVectorEnv(physics_model, profile, config, bank,
-                                  count=int(config["num_envs"]), seed=int(config["seed"]))
-    obs = vector_env.reset()
+    warp_backend = None
+    if device.type == "cuda":
+        from robots.conti.warp_backend_contract import create_modular_backends
+
+        profile_path = resolve_profile_path(config)
+        boundary = int(config["observation"]["imu_boundary"])
+        warp_device = f"cuda:{torch.cuda.current_device()}"
+        _cpu_backend, warp_backend = create_modular_backends(
+            profile_path,
+            worlds=int(config["num_envs"]),
+            warp_device=warp_device,
+            cuda_graph=True,
+            policy_period_s=float(config["control_timestep_s"]),
+            imu_boundary=boundary if config["observation"]["dual_imu"] else None,
+        )
+        if warp_backend.identity.xml_sha256 != config["snapshot_xml_sha256"]:
+            raise ValueError("Warp backend XML identity does not match the saved run XML.")
+        backend_device = torch.device(warp_backend.device)
+        if (backend_device.type != device.type or
+                (device.index is not None and backend_device.index != device.index)):
+            raise ValueError("Warp and PyTorch selected different CUDA devices.")
+        config["simulation_backend"] = {
+            "name": warp_backend.backend_name,
+            "device": str(warp_backend.device),
+            "worlds": int(warp_backend.worlds),
+            "cuda_graph": bool(warp_backend.cuda_graph),
+            "policy_period_s": float(config["control_timestep_s"]),
+            "physics_substeps_per_action": int(warp_backend.substeps),
+            "identity_sha256": warp_backend.identity.xml_sha256,
+        }
+        for destination in (run_dir / "resolved_config.json",
+                            checkpoint_dir / "resolved_config.json"):
+            _write_json(destination, config)
+        vector_env = WarpTorchVectorEnv(
+            warp_backend, warp_backend.model, warp_backend.profile, config, bank,
+            count=int(config["num_envs"]), seed=int(config["seed"]), split="train")
+        obs = vector_env.reset()
+        normalizer = TorchRunningNormalizer(vector_env.observation_size, device)
+    else:
+        config["simulation_backend"] = {
+            "name": "mujoco-cpu-profile-step",
+            "device": "cpu",
+            "worlds": int(config["num_envs"]),
+            "cuda_graph": False,
+        }
+        for destination in (run_dir / "resolved_config.json",
+                            checkpoint_dir / "resolved_config.json"):
+            _write_json(destination, config)
+        vector_env = ModularVectorEnv(physics_model, profile, config, bank,
+                                      count=int(config["num_envs"]), seed=int(config["seed"]))
+        obs = vector_env.reset()
+        normalizer = RunningNormalizer(vector_env.observation_size)
     observation_size = vector_env.observation_size
-    normalizer = RunningNormalizer(observation_size)
     normalizer.update(obs)
     model = ActorCritic(observation_size, vector_env.action_size, config["network"]).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=float(config["ppo"]["learning_rate"]))
@@ -822,22 +1050,37 @@ def cli(argv=None):
     parser.add_argument("--config", type=Path, default=None,
                         help="JSON config (default: robots/conti/modular_torch_config.json).")
     parser.add_argument("--total-timesteps", type=int, help="Exact total transitions across all environments.")
-    parser.add_argument("--num-envs", type=int, help="Number of sequential MuJoCo worlds per vector step.")
+    parser.add_argument("--num-envs", type=int, help="Number of vectorized simulation worlds.")
+    parser.add_argument("--n-steps", type=int, help="PPO rollout length per world.")
+    parser.add_argument("--batch-size", type=int, help="PPO optimizer minibatch size.")
     parser.add_argument("--device", choices=("cpu", "cuda"),
-                        help="CPU is available; CUDA requires the pending Warp-batched backend.")
+                        help="CPU MuJoCo or CUDA MuJoCo-Warp batched simulation.")
     parser.add_argument("--smoke", action="store_true", help="Short pipeline check with a reduced measured goal bank.")
     parser.add_argument("--bank-only", action="store_true", help="Measure and save a goal bank without PPO training.")
+    parser.add_argument("--reuse-bank", type=Path,
+                        help="Reuse a checksum-bound results/goal_bank.npz from the same model/config.")
     parser.add_argument("--eval-only", type=Path, help="Evaluate a safe policy.npz against the saved held-out test bank.")
     args = parser.parse_args(argv)
     config = load_config(args.config)
     if args.smoke and args.eval_only:
         parser.error("--smoke and --eval-only cannot be combined.")
+    if args.reuse_bank and (args.bank_only or args.smoke or args.eval_only):
+        parser.error("--reuse-bank cannot be combined with --bank-only, --smoke, or --eval-only.")
     if args.smoke:
         config = _smoke_config(config)
+    if (args.device == "cuda" and args.config is None and not args.smoke
+            and not args.bank_only):
+        # 1600 × 25 is 40,000 transitions per rollout and divides 10M exactly.
+        config["num_envs"] = 1600
+        config["ppo"].update(n_steps=25, batch_size=2000)
     if args.total_timesteps is not None:
         config["total_timesteps"] = args.total_timesteps
     if args.num_envs is not None:
         config["num_envs"] = args.num_envs
+    if args.n_steps is not None:
+        config["ppo"]["n_steps"] = args.n_steps
+    if args.batch_size is not None:
+        config["ppo"]["batch_size"] = args.batch_size
     if args.device is not None:
         config["device"] = args.device
     validate_config(config)
@@ -845,7 +1088,8 @@ def cli(argv=None):
         run_dir = evaluate_checkpoint(args.eval_only, device_override=args.device)
         print(f"Evaluation written to {run_dir}")
         return 0
-    run_dir = train(config, bank_only=args.bank_only)
+    run_dir = train(config, bank_only=args.bank_only,
+                    reuse_goal_bank_path=args.reuse_bank)
     print(run_dir)
     return 0
 

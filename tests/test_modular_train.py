@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import torch
@@ -74,12 +75,12 @@ class ModularTorchTrainerTests(unittest.TestCase):
         np.testing.assert_allclose(actual, expected, rtol=0.0, atol=1e-7)
         np.testing.assert_array_equal(stats.mean, self.normalizer.mean)
 
-    def test_cuda_request_fails_until_warp_backend_is_selected(self):
+    def test_cuda_request_fails_clearly_when_cuda_is_unavailable(self):
         config = dict(self.config)
         config["device"] = "cuda"
-        config["output_root"] = "/tmp"
-        with self.assertRaisesRegex(NotImplementedError, "Warp-batched physics backend"):
-            train(config, bank_only=True)
+        with patch("robots.conti.modular_train.torch.cuda.is_available", return_value=False):
+            with self.assertRaisesRegex(ValueError, "CUDA is unavailable"):
+                train(config, bank_only=True)
 
 
 if __name__ == "__main__":

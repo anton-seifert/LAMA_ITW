@@ -70,6 +70,7 @@ def _settled_pose(model, data, profile, torque, bank_config) -> tuple[MeasuredPo
     quiet_since = None
     for step_index in range(timeout_steps):
         experimental_profile.step(model, data, profile, control=torque)
+        experimental_profile.apply_profile_forces(model, data, profile)
         mujoco.mj_forward(model, data)
         if data.warning.number.any() or not np.isfinite(data.qpos).all() or not np.isfinite(data.qvel).all():
             return None, "warning_or_nonfinite"
@@ -353,6 +354,7 @@ class ModularTorchEnv(gym.Env):
         self.data.time = 0.0
         self.data.qfrc_applied[:] = 0.0
         self._move_target_marker()
+        experimental_profile.apply_profile_forces(self.model, self.data, self.profile)
         mujoco.mj_forward(self.model, self.data)
         self._steps = 0
         self._hold_steps = 0
@@ -404,6 +406,7 @@ class ModularTorchEnv(gym.Env):
         self._steps += 1
         experimental_profile.step(
             self.model, self.data, self.profile, nstep=self.frame_skip, control=torque)
+        experimental_profile.apply_profile_forces(self.model, self.data, self.profile)
         mujoco.mj_forward(self.model, self.data)
         if self.data.warning.number.any() or not np.isfinite(self.data.qpos).all() or not np.isfinite(self.data.qvel).all():
             raise FloatingPointError(f"MuJoCo warning or nonfinite state at control step {self._steps}.")
@@ -509,4 +512,283 @@ class ModularVectorEnv:
             infos.append(info)
         return (np.stack(observations).astype(np.float32), rewards,
                 terminated, truncated, infos)
+
+
+class WarpTorchVectorEnv:
+    """Torch-resident vector task adapter around the batched MuJoCo-Warp backend.
+
+    Physics, actor observations, rewards, reset masks, and rollout-facing
+    tensors stay on the backend device. Only sparse completed-episode records
+    are copied to the host for human-readable metrics.
+    """
+
+    is_torch = True
+
+    def __init__(self, backend, model, profile, config: dict, bank: GoalBank,
+                 *, count: int, seed: int, split: str = "train"):
+        import torch
+
+        if split not in ("train", "validation", "test"):
+            raise ValueError("split must be train, validation, or test.")
+        if type(count) is not int or count < 1 or count != backend.worlds:
+            raise ValueError("Warp vector count must equal the backend world count.")
+        self.backend = backend
+        self.model = model
+        self.profile = profile
+        self.config = config
+        self.bank = bank
+        self.split = split
+        self.num_envs = count
+        self.device = torch.device(backend.device)
+        self.layout = ObservationLayout(model, bool(config["observation"]["dual_imu"]))
+        self.observation_size = self.layout.size
+        self.action_size = int(model.nu)
+        self.max_steps = int(config["max_episode_steps"])
+        self.hold_steps_required = int(config["hold_steps"])
+        self.goal_radius_m = float(config["goal_radius_m"])
+        self.operating_limit_nm = float(profile.operating_limit_nm)
+        self.tcp_id = model.site("tcp").id
+        self.floor_id = model.geom("floor").id
+        self._split_poses = getattr(bank, split)
+        self._starts = bank.starts
+        if not self._split_poses or not self._starts:
+            raise ValueError("The selected measured goal split and start bank must be nonempty.")
+
+        minimum_distance = float(config["goal_bank"]["minimum_goal_start_distance_m"])
+        self._valid_starts = []
+        for goal in self._split_poses:
+            valid = [index for index, start in enumerate(self._starts)
+                     if np.linalg.norm(goal.tcp_m - start.tcp_m) >= minimum_distance]
+            if not valid:
+                raise ValueError(
+                    f"Measured {split} goal cell {goal.cell} has no matched start at least "
+                    f"{minimum_distance:g} m away. Adjust the bank or minimum distance."
+                )
+            self._valid_starts.append(np.asarray(valid, dtype=np.int64))
+
+        child_seeds = np.random.SeedSequence(seed).spawn(count)
+        self._rngs = [np.random.default_rng(child) for child in child_seeds]
+        self._noise_rng = torch.Generator(device=self.device)
+        self._noise_rng.manual_seed(int(seed) ^ 0x5EED5EED)
+        self.views = backend.torch_state_views()
+        self._home = torch.as_tensor(self.layout.home_angles_rad, dtype=torch.float32,
+                                     device=self.device)
+        self._sensor_indices = torch.as_tensor(self.layout.sensor_indices, dtype=torch.long,
+                                               device=self.device)
+        sensor_dr = config["observation"]["sensor_dr"]
+        noise = [float(sensor_dr.get("accelerometer_noise_std", 0.0))] * 3
+        noise += [float(sensor_dr.get("gyro_noise_std", 0.0))] * 3
+        if config["observation"]["dual_imu"]:
+            noise += [float(sensor_dr.get("accelerometer_noise_std", 0.0))] * 3
+            noise += [float(sensor_dr.get("gyro_noise_std", 0.0))] * 3
+        self._sensor_noise_std = torch.as_tensor(noise, dtype=torch.float32, device=self.device)
+        sensor_count = len(self.layout.sensor_indices)
+        self._sensor_bias = torch.zeros((count, sensor_count), dtype=torch.float32, device=self.device)
+        self._sensor_gain = torch.ones((count, sensor_count), dtype=torch.float32, device=self.device)
+        self._steps = torch.zeros(count, dtype=torch.int64, device=self.device)
+        self._hold_steps = torch.zeros_like(self._steps)
+        self._episode_return = torch.zeros(count, dtype=torch.float32, device=self.device)
+        self._previous_distance = torch.zeros(count, dtype=torch.float32, device=self.device)
+        self._last_torque = self.views["ctrl"].clone()
+        self._start_indices = np.zeros(count, dtype=np.int64)
+        self._target_indices = np.zeros(count, dtype=np.int64)
+        self._target_cells = [None] * count
+        self._start_cells = [None] * count
+        self._reset_indices(np.arange(count, dtype=np.int64))
+
+    def _select_pair(self, world: int) -> tuple[int, int]:
+        rng = self._rngs[world]
+        target_index = int(rng.integers(len(self._split_poses)))
+        choices = self._valid_starts[target_index]
+        start_index = int(choices[int(rng.integers(len(choices)))])
+        return start_index, target_index
+
+    def _reset_indices(self, indices: np.ndarray) -> None:
+        import torch
+
+        indices = np.asarray(indices, dtype=np.int64).reshape(-1)
+        if not len(indices):
+            return
+        if np.any(indices < 0) or np.any(indices >= self.num_envs):
+            raise IndexError("Warp vector reset index is out of range.")
+        qpos = torch.zeros((self.num_envs, self.model.nq), dtype=torch.float32,
+                           device=self.device)
+        qvel = torch.zeros((self.num_envs, self.model.nv), dtype=torch.float32,
+                           device=self.device)
+        ctrl = torch.zeros((self.num_envs, self.model.nu), dtype=torch.float32,
+                          device=self.device)
+        target = torch.zeros((self.num_envs, 3), dtype=torch.float32, device=self.device)
+        mask = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        starts = []
+        goals = []
+        for world in indices.tolist():
+            start_index, target_index = self._select_pair(world)
+            start = self._starts[start_index]
+            goal = self._split_poses[target_index]
+            starts.append(start)
+            goals.append(goal)
+            self._start_indices[world] = start_index
+            self._target_indices[world] = target_index
+            self._start_cells[world] = start.cell
+            self._target_cells[world] = goal.cell
+        qpos[indices] = torch.as_tensor(np.stack([pose.qpos for pose in starts]),
+                                        dtype=torch.float32, device=self.device)
+        qvel[indices] = torch.as_tensor(np.stack([pose.qvel for pose in starts]),
+                                        dtype=torch.float32, device=self.device)
+        ctrl[indices] = torch.as_tensor(np.stack([pose.ctrl for pose in starts]),
+                                        dtype=torch.float32, device=self.device)
+        target[indices] = torch.as_tensor(np.stack([pose.tcp_m for pose in goals]),
+                                          dtype=torch.float32, device=self.device)
+        mask[indices] = True
+        self.views = self.backend.set_world_states(mask, qpos, qvel, ctrl, target)
+        self._steps[indices] = 0
+        self._hold_steps[indices] = 0
+        self._episode_return[indices] = 0.0
+        self._last_torque[indices] = ctrl[indices]
+        tcp = self.views["site_xpos"][:, self.tcp_id, :]
+        self._previous_distance[indices] = torch.linalg.vector_norm(
+            tcp[indices] - self.views["target_xyz"][indices], dim=1)
+
+        dr = self.config["observation"]["sensor_dr"]
+        bias_mask = self.layout.sensor_types
+        bias = np.zeros((len(indices), len(self.layout.sensor_indices)), dtype=np.float32)
+        gain = np.ones_like(bias)
+        for row, world in enumerate(indices.tolist()):
+            rng = self._rngs[world]
+            for kind, field in (("accel", "accelerometer_bias_std"), ("gyro", "gyro_bias_std")):
+                selected = bias_mask == kind
+                bias[row, selected] = rng.normal(0.0, float(dr.get(field, 0.0)), int(selected.sum()))
+            gain[row] = rng.normal(1.0, float(dr.get("gain_std", 0.0)), gain.shape[1])
+        self._sensor_bias[indices] = torch.as_tensor(bias, dtype=torch.float32, device=self.device)
+        self._sensor_gain[indices] = torch.as_tensor(gain, dtype=torch.float32, device=self.device)
+
+    def reset(self):
+        """Return current actor observations; constructor already reset all worlds."""
+        return self._observe()
+
+    def _observe(self):
+        import torch
+
+        motor = torch.cat((self.views["actuator_length"] - self._home,
+                           self.views["actuator_velocity"], self.views["ctrl"]), dim=1)
+        sensors = self.views["sensordata"].index_select(1, self._sensor_indices)
+        sensors = sensors * self._sensor_gain + self._sensor_bias
+        if bool(torch.any(self._sensor_noise_std != 0.0)):
+            noise = torch.randn(sensors.shape, dtype=torch.float32, device=self.device,
+                                generator=self._noise_rng)
+            sensors = sensors + noise * self._sensor_noise_std
+        obs = torch.cat((motor, sensors, self.views["target_xyz"]), dim=1)
+        if tuple(obs.shape) != (self.num_envs, self.observation_size):
+            raise RuntimeError("Warp actor observation layout has the wrong shape.")
+        return obs
+
+    def step_torch(self, actions):
+        """Apply one 10-ms vector action and auto-reset completed worlds."""
+        import torch
+
+        if not isinstance(actions, torch.Tensor) or actions.dtype != torch.float32:
+            raise TypeError("Warp vector actions must be float32 Torch tensors.")
+        if tuple(actions.shape) != (self.num_envs, self.action_size) or actions.device != self.device:
+            raise ValueError("Warp vector actions have the wrong shape or device.")
+        if not bool(torch.isfinite(actions).all().item()):
+            raise ValueError("Warp vector actions must be finite.")
+        actions = actions.clamp(-1.0, 1.0).contiguous()
+        torque = (actions + 1.0) * (0.5 * self.operating_limit_nm)
+        ctrlrange = torch.as_tensor(np.asarray(self.model.actuator_ctrlrange, dtype=np.float32),
+                                    device=self.device)
+        torque = torch.maximum(torch.minimum(torque, ctrlrange[:, 1]), ctrlrange[:, 0]).contiguous()
+        last_torque = self._last_torque.clone()
+        self.views = self.backend.step_policy_torch(torque)
+        self._steps += 1
+
+        tcp = self.views["site_xpos"][:, self.tcp_id, :]
+        target = self.views["target_xyz"]
+        distance = torch.linalg.vector_norm(tcp - target, dim=1)
+        reached = distance <= self.goal_radius_m
+        self._hold_steps = torch.where(reached, self._hold_steps + 1,
+                                       torch.zeros_like(self._hold_steps))
+        floor = self.backend.floor_contact_mask(self.floor_id)
+        success = (self._hold_steps >= self.hold_steps_required) & ~floor
+        timeout = self._steps >= self.max_steps
+        terminated = success | floor
+        truncated = timeout & ~terminated
+
+        site_matrices = self.views["site_xmat"].reshape(
+            self.num_envs, self.model.nsite, 3, 3)
+        boundary_ids = tuple(self.profile._boundary_sites)
+        z_axes = site_matrices[:, boundary_ids, :, 2]
+        cosine = torch.sum(z_axes[:, :-1] * z_axes[:, 1:], dim=-1).clamp(-1.0, 1.0)
+        bend_deg = torch.acos(cosine) * (180.0 / math.pi)
+        thresholds = getattr(self.profile, "module_values", None)
+        if thresholds is not None:
+            bend_threshold = torch.as_tensor(
+                self.profile.module_values("bend_reward_threshold_deg"),
+                dtype=torch.float32, device=self.device)
+        else:
+            bend_threshold = torch.full((bend_deg.shape[1],),
+                                        float(self.profile.bend_reward_threshold_deg),
+                                        dtype=torch.float32, device=self.device)
+        excess = torch.relu(bend_deg - bend_threshold)
+        reward_config = self.config["reward"]
+        progress = self._previous_distance - distance
+        action_delta = torque - last_torque
+        components = {
+            "distance": -float(reward_config["distance_weight"]) * distance,
+            "progress": float(reward_config["progress_weight"]) * progress,
+            "in_range": float(reward_config["in_range_weight"]) * reached.float(),
+            "success": float(reward_config["success_bonus"]) * success.float(),
+            "bending": -float(reward_config["bending_weight"]) * torch.square(excess).sum(dim=1),
+            "action_delta": -float(reward_config["action_delta_weight"]) * torch.square(action_delta).sum(dim=1),
+            "floor_crash": -float(reward_config["floor_crash_penalty"]) * floor.float(),
+            "timeout": -float(reward_config["timeout_penalty"]) * (truncated & timeout).float(),
+        }
+        reward = torch.stack(tuple(components.values()), dim=0).sum(dim=0)
+        self._episode_return += reward
+        self._previous_distance = distance
+        self._last_torque = torque
+        terminal_observations = self._observe()
+
+        infos = [{} for _ in range(self.num_envs)]
+        done_indices = torch.nonzero(terminated | truncated, as_tuple=False).reshape(-1)
+        if done_indices.numel():
+            ids = done_indices.detach().cpu().tolist()
+            metric_matrix = torch.stack((distance, self._episode_return,
+                                         torch.sum(torch.square(torque), dim=1),
+                                         bend_deg.max(dim=1).values,
+                                         self._hold_steps.float(), self._steps.float()), dim=1)
+            metric_rows = metric_matrix[done_indices].detach().cpu().numpy()
+            component_rows = torch.stack(tuple(components.values()), dim=1)[done_indices].detach().cpu().numpy()
+            for row, world in enumerate(ids):
+                infos[world] = {
+                    "split": self.split,
+                    "start_index": int(self._start_indices[world]),
+                    "target_index": int(self._target_indices[world]),
+                    "start_cell": list(self._start_cells[world]),
+                    "target_cell": list(self._target_cells[world]),
+                    "target_m": target[world].detach().cpu().numpy().copy(),
+                    "tcp_m": tcp[world].detach().cpu().numpy().copy(),
+                    "distance_m": float(metric_rows[row, 0]),
+                    "module_bend_deg": bend_deg[world].detach().cpu().numpy().copy(),
+                    "floor_crash": bool(floor[world].item()),
+                    "is_success": bool(success[world].item()),
+                    "hold_steps": int(metric_rows[row, 4]),
+                    "steps": int(metric_rows[row, 5]),
+                    "motor_torque_nm": torque[world].detach().cpu().numpy().copy(),
+                    "effort_nm2_step_sum": float(metric_rows[row, 2]),
+                    "reward_components": {
+                        name: float(component_rows[row, index])
+                        for index, name in enumerate(components)
+                    },
+                    "episode_return": float(metric_rows[row, 1]),
+                }
+            self._reset_indices(np.asarray(ids, dtype=np.int64))
+
+        next_observations = self._observe()
+        return (next_observations, reward, terminated, truncated, infos,
+                terminal_observations)
+
+    def step(self, actions):
+        """Gym-style five-value adapter; PPO uses ``step_torch`` for terminal tensors."""
+        result = self.step_torch(actions)
+        return result[:5]
 
