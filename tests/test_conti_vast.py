@@ -93,6 +93,61 @@ def make_modular_run(root: Path, run_id="20261229-120000-modular-torch") -> Path
     return run
 
 
+def make_running_modular_run(root: Path, run_id="20261229-120000-modular-torch") -> Path:
+    run = make_modular_run(root, run_id)
+    (run / "results/evaluations.npz").unlink()
+    (run / "results/replay.npz").unlink()
+    (run / "results/final_eval.json").unlink()
+    latest = run / "checkpoint/latest_policy.npz"
+    latest.write_bytes((run / "checkpoint/policy.npz").read_bytes())
+    checkpoint_manifest = json.loads((run / "checkpoint/manifest.json").read_text())
+    checkpoint_manifest["files"]["latest_policy.npz"] = hashlib.sha256(latest.read_bytes()).hexdigest()
+    (run / "checkpoint/manifest.json").write_text(json.dumps(checkpoint_manifest) + "\n")
+    manifest_path = run / "run_manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    for relative in ("checkpoint/latest_policy.npz",):
+        manifest["files"][relative] = hashlib.sha256((run / relative).read_bytes()).hexdigest()
+    for relative in ("results/evaluations.npz", "results/replay.npz", "results/final_eval.json"):
+        manifest["files"].pop(relative)
+    manifest["complete"] = False
+    manifest["state"] = "running"
+    manifest_path.write_text(json.dumps(manifest) + "\n")
+    return run
+
+
+def make_reusable_bank(root: Path) -> Path:
+    run_id = "20261229-120000-modular-torch"
+    run = root / run_id
+    checkpoint, results = run / "checkpoint", run / "results"
+    checkpoint.mkdir(parents=True)
+    results.mkdir()
+    xml = b"<mujoco model='fixture'/>\n"
+    bank = b"numeric npz fixture"
+    (checkpoint / "robot.xml").write_bytes(xml)
+    (results / "goal_bank.npz").write_bytes(bank)
+    config = {
+        "run_id": run_id,
+        "profile_id": "four_module_glass_trial",
+        "snapshot_xml_sha256": hashlib.sha256(xml).hexdigest(),
+        "goal_bank_artifact_sha256": hashlib.sha256(bank).hexdigest(),
+        "goal_bank": {"torque_levels_nm": [0.0, 0.0025, 0.005]},
+    }
+    config_bytes = json.dumps(config).encode() + b"\n"
+    (run / "resolved_config.json").write_bytes(config_bytes)
+    (checkpoint / "resolved_config.json").write_bytes(config_bytes)
+    files = {
+        name: hashlib.sha256((checkpoint / name).read_bytes()).hexdigest()
+        for name in ("resolved_config.json", "robot.xml")
+    }
+    (checkpoint / "manifest.json").write_text(json.dumps({
+        "schema_version": 1,
+        "run_id": run_id,
+        "profile_id": config["profile_id"],
+        "files": files,
+    }) + "\n")
+    return results / "goal_bank.npz"
+
+
 class ContiVastTests(unittest.TestCase):
     def test_local_fetch_publishes_new_rr_compatible_snapshot(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -151,6 +206,31 @@ class ContiVastTests(unittest.TestCase):
                 vast.validate_modular_run(published, expected_run_id=source.name)["run_id"],
                 source.name,
             )
+
+    def test_modular_fetch_publishes_checked_running_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            source = make_running_modular_run(base / "remote")
+            output = base / "logs/conti"
+
+            published = vast.fetch(source_run=source, output_root=output)
+
+            note = json.loads((published / "transfer.json").read_text())
+            self.assertFalse(note["complete"])
+            self.assertEqual(note["state"], "running")
+            self.assertTrue((published / "checkpoint/latest_policy.npz").is_file())
+            self.assertFalse((published / "results/final_eval.json").exists())
+
+    def test_modular_validator_rejects_mismatched_live_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = make_running_modular_run(Path(directory) / "remote")
+            manifest_path = run / "run_manifest.json"
+            manifest = json.loads(manifest_path.read_text())
+            manifest["complete"] = True
+            manifest_path.write_text(json.dumps(manifest))
+
+            with self.assertRaisesRegex(ValueError, "complete/state"):
+                vast.validate_modular_run(run)
 
     def test_modular_fetch_rejects_a_changed_goal_bank_before_publish(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -275,16 +355,23 @@ class ContiVastTests(unittest.TestCase):
         self.assertIn("robots.conti.run --skip-test", ssh.call_args.args[1])
 
     @patch("robots.conti.vast._ssh")
-    def test_start_modular_defaults_to_cuda_and_preflights_it_before_tmux(self, ssh):
-        session = vast.start_modular("vast-profile", "/srv/lama", "conti-gpu-smoke", smoke=True)
-        self.assertEqual(session, "conti-gpu-smoke")
+    def test_start_modular_defaults_to_cpu_smoke(self, ssh):
+        session = vast.start_modular("vast-profile", "/srv/lama", "conti-cpu-smoke", smoke=True)
+        self.assertEqual(session, "conti-cpu-smoke")
         remote = ssh.call_args.args[1]
-        self.assertIn("torch.cuda.is_available()", remote)
+        self.assertNotIn("torch.cuda.is_available()", remote)
         self.assertIn("tmux new-session -d", remote)
         self.assertIn("robots.conti.modular_train", remote)
-        self.assertIn("--device cuda", remote)
+        self.assertIn("--device cpu", remote)
         self.assertIn("--smoke", remote)
         self.assertNotIn("--total-timesteps", remote)
+
+    @patch("robots.conti.vast._ssh")
+    def test_start_modular_rejects_cuda_until_warp_adapter_is_ready(self, ssh):
+        vast.start_modular("vast-profile", "/srv/lama", device="cuda", smoke=True)
+        remote = ssh.call_args.args[1]
+        self.assertIn("torch.cuda.is_available()", remote)
+        self.assertIn("--device cuda --smoke", remote)
 
     @patch("robots.conti.vast._ssh")
     def test_start_modular_normal_run_uses_requested_device_and_budget(self, ssh):
@@ -296,6 +383,40 @@ class ContiVastTests(unittest.TestCase):
         self.assertNotIn("torch.cuda.is_available()", remote)
         self.assertIn("--config robots/conti/custom.json --device cpu", remote)
         self.assertIn("--total-timesteps 12345", remote)
+
+    @patch("robots.conti.vast._ssh")
+    @patch("robots.conti.vast.subprocess.run")
+    def test_start_modular_cuda_defaults_and_checked_bank_upload(self, run, ssh):
+        with tempfile.TemporaryDirectory() as directory:
+            bank = make_reusable_bank(Path(directory) / "source")
+            bank_info = vast.validate_reusable_bank(bank)
+            remote_files = list(bank_info["files"].values())
+            ssh.side_effect = [
+                subprocess.CompletedProcess([], 0, stdout="", stderr=""),
+                subprocess.CompletedProcess([], 0, stdout="".join(
+                    f"{hashlib.sha256(path.read_bytes()).hexdigest()}  file\n"
+                    for path in remote_files
+                ), stderr=""),
+                subprocess.CompletedProcess([], 0, stdout="", stderr=""),
+            ]
+            run.return_value = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+
+            vast.start_modular("vast-profile", "/srv/lama", device="cuda", reuse_bank=bank,
+                               total_timesteps=40_000)
+
+            upload = run.call_args.args[0]
+            self.assertIn("rsync", upload[0])
+            remote_start = ssh.call_args.args[1]
+            self.assertIn("--num-envs 640 --n-steps 25 --batch-size 2000", remote_start)
+            self.assertIn("--reuse-bank /srv/lama/logs/conti/.vast-reuse-bank-", remote_start)
+            self.assertIn("--total-timesteps 40000", remote_start)
+
+    def test_reusable_bank_validator_rejects_changed_bank(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bank = make_reusable_bank(Path(directory) / "source")
+            bank.write_bytes(b"not the measured bank")
+            with self.assertRaisesRegex(ValueError, "goal bank SHA-256"):
+                vast.validate_reusable_bank(bank)
 
     def test_start_modular_rejects_config_escape_and_conflicting_smoke_budget(self):
         with self.assertRaisesRegex(ValueError, "relative path"):
@@ -398,13 +519,13 @@ class ContiVastTests(unittest.TestCase):
     @patch("robots.conti.vast._ssh")
     @patch("sys.argv", [
         "conti-vast", "start-modular", "--host", "vast-profile", "--repo", "/srv/lama",
-        "--device", "cuda", "--smoke",
+        "--device", "cpu", "--smoke",
     ])
-    def test_cli_exposes_modular_cuda_smoke(self, ssh):
+    def test_cli_exposes_modular_cpu_smoke(self, ssh):
         vast.cli()
         remote = ssh.call_args.args[1]
         self.assertIn("robots.conti.modular_train", remote)
-        self.assertIn("--device cuda", remote)
+        self.assertIn("--device cpu", remote)
         self.assertIn("--smoke", remote)
 
 

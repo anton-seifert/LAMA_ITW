@@ -37,6 +37,7 @@ _MAX_RUN_BUDGET_USD = 5.0
 _MAX_HOURLY_COST_USD = 0.60
 _MIN_TRANSFER_RESERVE_USD = 1.0
 _MIN_BILLING_GRACE_HOURS = 1.0
+_MODULAR_CUDA_READY = True
 _MODULAR_BUNDLE_FILES = (
     "checkpoint/policy.npz",
     "checkpoint/robot.xml",
@@ -45,6 +46,14 @@ _MODULAR_BUNDLE_FILES = (
     "results/evaluations.npz",
     "results/replay.npz",
     "results/final_eval.json",
+    "tracking/metrics.csv",
+    "tracking/run.jsonl",
+)
+_MODULAR_RUNNING_FILES = (
+    "checkpoint/latest_policy.npz",
+    "checkpoint/robot.xml",
+    "checkpoint/resolved_config.json",
+    "results/goal_bank.npz",
     "tracking/metrics.csv",
     "tracking/run.jsonl",
 )
@@ -122,8 +131,10 @@ def start(host: str, repo: str, train_args=(), session: str | None = None, *, on
 
 def start_modular(host: str, repo: str, session: str | None = None, *,
                   config: str = "robots/conti/modular_torch_config.json",
-                  device: str = "cuda", total_timesteps: int | None = None,
-                  smoke: bool = False) -> str:
+                  device: str = "cpu", total_timesteps: int | None = None,
+                  smoke: bool = False, num_envs: int | None = None,
+                  n_steps: int | None = None, batch_size: int | None = None,
+                  reuse_bank: Path | None = None) -> str:
     """Start the modular PyTorch PPO runner on an existing CUDA/CPU SSH host."""
     host = _host(host)
     repo = _remote_path(repo)
@@ -134,6 +145,12 @@ def start_modular(host: str, repo: str, session: str | None = None, *,
         raise ValueError("Config must be a relative path inside the remote repository.")
     if device not in ("cpu", "cuda"):
         raise ValueError("Device must be either 'cpu' or 'cuda'.")
+    if device == "cuda" and not _MODULAR_CUDA_READY:
+        raise ValueError(
+            "Modular CUDA training is pending the MuJoCo Warp adapter; use --device cpu for now."
+        )
+    if smoke and reuse_bank is not None:
+        raise ValueError("The modular smoke builds its own reduced bank; omit --reuse-bank.")
     if smoke and total_timesteps is not None:
         raise ValueError("The modular smoke mode uses its own reduced budget; omit --total-timesteps.")
     if total_timesteps is None and not smoke:
@@ -142,6 +159,19 @@ def start_modular(host: str, repo: str, session: str | None = None, *,
                                         or not isinstance(total_timesteps, int)
                                         or total_timesteps <= 0):
         raise ValueError("Total timesteps must be a positive integer.")
+    overrides = {"num_envs": num_envs, "n_steps": n_steps, "batch_size": batch_size}
+    if any(value is not None and (isinstance(value, bool) or not isinstance(value, int) or value <= 0)
+           for value in overrides.values()):
+        raise ValueError("num_envs, n_steps and batch_size overrides must be positive integers.")
+    if device == "cuda" and not smoke:
+        num_envs = 640 if num_envs is None else num_envs
+        n_steps = 25 if n_steps is None else n_steps
+        batch_size = 2000 if batch_size is None else batch_size
+
+    remote_bank = None
+    if reuse_bank is not None:
+        bank_info = validate_reusable_bank(Path(reuse_bank))
+        remote_bank = _upload_reusable_bank(host, repo, bank_info)
 
     session = _session(session or (
         "conti-modular-" + datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
@@ -152,6 +182,12 @@ def start_modular(host: str, repo: str, session: str | None = None, *,
         python, "-m", "robots.conti.modular_train",
         "--config", str(config_path), "--device", device,
     ]
+    for option, value in (("--num-envs", num_envs), ("--n-steps", n_steps),
+                          ("--batch-size", batch_size)):
+        if value is not None:
+            command.extend((option, str(value)))
+    if remote_bank is not None:
+        command.extend(("--reuse-bank", remote_bank))
     if smoke:
         command.append("--smoke")
     else:
@@ -160,6 +196,8 @@ def start_modular(host: str, repo: str, session: str | None = None, *,
         "env", "MUJOCO_GL=disable", "PYTHONUNBUFFERED=1", *command,
     ])
     preflight = [f"test -x {shlex.quote(python)}", "command -v tmux >/dev/null"]
+    if remote_bank is not None:
+        preflight.append("command -v rsync >/dev/null")
     if device == "cuda":
         probe = "import torch; assert torch.cuda.is_available(), 'CUDA is unavailable in this venv'; print(torch.cuda.get_device_name(0))"
         preflight.append(f"{shlex.quote(python)} -c {shlex.quote(probe)}")
@@ -369,6 +407,105 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def validate_reusable_bank(bank_path: Path) -> dict:
+    """Validate the measured bank and its minimal, hash-checked provenance bundle."""
+    supplied = Path(bank_path).expanduser()
+    absolute = supplied if supplied.is_absolute() else Path.cwd() / supplied
+    if any(component.is_symlink() for component in (absolute, *absolute.parents)):
+        raise ValueError("Reusable goal bank path cannot traverse symbolic links.")
+    try:
+        path = supplied.resolve(strict=True)
+    except OSError as error:
+        raise FileNotFoundError(f"Reusable goal bank does not exist: {supplied}") from error
+    if path.name != "goal_bank.npz" or path.parent.name != "results":
+        raise ValueError("--reuse-bank expects a run's results/goal_bank.npz path.")
+    source_run = path.parent.parent
+    if source_run.is_symlink() or path.parent.is_symlink():
+        raise ValueError("Reusable bank bundle directories cannot be symbolic links.")
+    root_config = source_run / "resolved_config.json"
+    checkpoint_dir = source_run / "checkpoint"
+    checkpoint_manifest_path = checkpoint_dir / "manifest.json"
+    for required in (root_config, checkpoint_manifest_path,
+                     checkpoint_dir / "resolved_config.json", checkpoint_dir / "robot.xml", path):
+        if required.is_symlink() or not required.is_file() \
+                or not stat.S_ISREG(required.lstat().st_mode):
+            raise ValueError(f"Reusable bank source artifact is missing or unsafe: {required}.")
+    try:
+        config_json = json.loads(root_config.read_text(encoding="utf-8"))
+        checkpoint_manifest = json.loads(checkpoint_manifest_path.read_text(encoding="utf-8"))
+        checkpoint_config = json.loads((checkpoint_dir / "resolved_config.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"Reusable bank provenance is invalid: {error}") from error
+    if not all(isinstance(item, dict) for item in (config_json, checkpoint_manifest, checkpoint_config)):
+        raise ValueError("Reusable bank provenance must contain JSON objects.")
+    if config_json != checkpoint_config:
+        raise ValueError("Root and checkpoint resolved configs disagree.")
+    files = checkpoint_manifest.get("files")
+    if (not isinstance(files, dict) or checkpoint_manifest.get("run_id") != config_json.get("run_id")
+            or checkpoint_manifest.get("profile_id") != config_json.get("profile_id")):
+        raise ValueError("Reusable bank checkpoint manifest disagrees with its resolved config.")
+    if not {"resolved_config.json", "robot.xml"}.issubset(files):
+        raise ValueError("Reusable bank checkpoint manifest must hash resolved_config.json and robot.xml.")
+    if _sha256(path) != config_json.get("goal_bank_artifact_sha256"):
+        raise ValueError("Reusable goal bank SHA-256 does not match its resolved config.")
+    if _sha256(checkpoint_dir / "robot.xml") != config_json.get("snapshot_xml_sha256"):
+        raise ValueError("Reusable bank XML checksum does not match its resolved config.")
+    transfer_files = {"resolved_config.json": root_config, "results/goal_bank.npz": path,
+                      "checkpoint/manifest.json": checkpoint_manifest_path}
+    for relative, expected in files.items():
+        item = PurePosixPath(relative) if isinstance(relative, str) else PurePosixPath("../invalid")
+        if (item.is_absolute() or len(item.parts) != 1 or item.parts[0] in ("", ".", "..")
+                or not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected)):
+            raise ValueError("Reusable bank checkpoint manifest contains an invalid entry.")
+        artifact = checkpoint_dir / item.name
+        if artifact.is_symlink() or not artifact.is_file() or not stat.S_ISREG(artifact.lstat().st_mode):
+            raise ValueError(f"Reusable bank checkpoint artifact is missing or unsafe: {item.name}.")
+        if _sha256(artifact) != expected:
+            raise ValueError(f"Reusable bank checkpoint checksum mismatch: {item.name}.")
+        transfer_files[f"checkpoint/{item.name}"] = artifact
+    fingerprint = hashlib.sha256(
+        (_sha256(path) + _sha256(root_config) + _sha256(checkpoint_manifest_path)).encode("ascii")
+    ).hexdigest()
+    return {"source_run": source_run, "files": transfer_files,
+            "bank_sha256": _sha256(path), "fingerprint": fingerprint}
+
+
+def _upload_reusable_bank(host: str, repo: str, bank_info: dict) -> str:
+    """Upload only checked bank provenance files and return their remote bank path."""
+    host = _host(host)
+    repo = _remote_path(repo)
+    cache_name = ".vast-reuse-bank-" + bank_info["fingerprint"][:24]
+    remote_root = PurePosixPath(repo) / "logs" / "conti" / cache_name
+    with tempfile.TemporaryDirectory(prefix="conti-vast-bank-") as temporary:
+        stage = Path(temporary)
+        for relative, source in bank_info["files"].items():
+            destination = stage / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, destination)
+        remote_dirs = (PurePosixPath(repo) / "logs",
+                       PurePosixPath(repo) / "logs" / "conti", remote_root)
+        checks = [f"test ! -L {shlex.quote(str(directory))}" for directory in remote_dirs]
+        checks.append(f"mkdir -p {shlex.quote(str(remote_root))}")
+        _ssh(host, " && ".join(checks))
+        result = subprocess.run(
+            ["rsync", "-rpt", "--secluded-args", "--partial", "--delay-updates",
+             "--no-links", "--no-specials", "--no-devices", str(stage) + "/",
+             f"{host}:{str(remote_root)}/"],
+            check=False, text=True, capture_output=True,
+        )
+        if result.returncode:
+            detail = (result.stderr or "").strip()
+            raise RuntimeError(f"Reusable bank rsync failed with exit status {result.returncode}"
+                               + (f": {detail}" if detail else ""))
+        remote_files = [str(remote_root / relative) for relative in bank_info["files"]]
+        checksums = _ssh(host, "sha256sum " + shlex.join(remote_files)).stdout.splitlines()
+        actual = [line.split(maxsplit=1)[0] for line in checksums]
+        expected = [_sha256(source) for source in bank_info["files"].values()]
+        if actual != expected:
+            raise RuntimeError("Remote reusable bank provenance hash verification failed.")
+    return str(remote_root / "results" / "goal_bank.npz")
+
+
 def validate_checkpoint(checkpoint: Path, *, expected_timestamp: str | None = None) -> dict:
     """Validate file hashes and public metadata without loading checkpoint pickles."""
     checkpoint = Path(checkpoint)
@@ -475,15 +612,26 @@ def validate_modular_run(run_path: Path, *, expected_run_id: str | None = None) 
     profile_id = manifest.get("profile_id")
     if not isinstance(profile_id, str) or not profile_id:
         raise ValueError("Modular run manifest is missing profile_id.")
-    if checkpoint_manifest.get("profile_id", profile_id) != profile_id:
+    if (checkpoint_manifest.get("profile_id", profile_id) != profile_id
+            or checkpoint_manifest.get("run_id", run_id) != run_id):
         raise ValueError("Checkpoint and run manifests disagree on profile_id.")
 
     files = manifest.get("files")
     if not isinstance(files, dict):
         raise ValueError("Modular run manifest must contain a files object.")
-    missing = [name for name in _MODULAR_BUNDLE_FILES if name not in files]
+    complete = manifest.get("complete")
+    state = manifest.get("state")
+    if complete is None and state is None:
+        # Backward compatibility for already completed schema-version-1 runs.
+        complete = True
+        state = "complete"
+    if type(complete) is not bool or state != ("complete" if complete else "running"):
+        raise ValueError("Modular run manifest has an invalid complete/state combination.")
+    required_files = _MODULAR_BUNDLE_FILES if complete else _MODULAR_RUNNING_FILES
+    missing = [name for name in required_files if name not in files]
     if missing:
-        raise ValueError("Modular run manifest is missing checksums for " + ", ".join(missing))
+        kind = "complete" if complete else "running snapshot"
+        raise ValueError(f"Modular {kind} manifest is missing checksums for " + ", ".join(missing))
     for relative, expected in files.items():
         if not isinstance(relative, str) or not isinstance(expected, str) \
                 or not re.fullmatch(r"[0-9a-f]{64}", expected):
@@ -491,7 +639,23 @@ def validate_modular_run(run_path: Path, *, expected_run_id: str | None = None) 
         artifact = _regular_run_path(run_path, relative)
         if _sha256(artifact) != expected:
             raise ValueError(f"Modular run checksum mismatch: {relative}.")
-    return {"run_id": run_id, "profile_id": profile_id, "files_verified": len(files)}
+
+    checkpoint_files = checkpoint_manifest.get("files")
+    if not isinstance(checkpoint_files, dict):
+        raise ValueError("Checkpoint manifest must contain a files object.")
+    for relative, expected in checkpoint_files.items():
+        item = PurePosixPath(relative) if isinstance(relative, str) else PurePosixPath("../invalid")
+        if (item.is_absolute() or len(item.parts) != 1 or item.parts[0] in ("", ".", "..")
+                or not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected)):
+            raise ValueError("Checkpoint manifest contains an invalid relative path or SHA-256.")
+        checkpoint_relative = f"checkpoint/{item.name}"
+        artifact = _regular_run_path(run_path, checkpoint_relative)
+        if _sha256(artifact) != expected:
+            raise ValueError(f"Checkpoint manifest checksum mismatch: {item.name}.")
+        if checkpoint_relative in files and files[checkpoint_relative] != expected:
+            raise ValueError(f"Run and checkpoint manifests disagree on {item.name}.")
+    return {"run_id": run_id, "profile_id": profile_id, "files_verified": len(files),
+            "complete": complete, "state": state}
 
 
 class LocalTransport:
@@ -639,6 +803,8 @@ def fetch(*, source_run: Path | None = None, host: str | None = None,
                 "source_run": run_name,
                 "snapshot_utc": datetime.now(timezone.utc).isoformat(),
                 "checkpoint_only": False,
+                "complete": verified["complete"],
+                "state": verified["state"],
                 "bundle_directories": ["checkpoint", "results", "tracking"],
                 "verified_files": verified["files_verified"],
                 "profile_id": verified["profile_id"],
@@ -681,10 +847,18 @@ def cli():
     modular_parser.add_argument("--session", help="Optional tmux session name.")
     modular_parser.add_argument("--config", default="robots/conti/modular_torch_config.json",
                                 help="Config path relative to the remote repo.")
-    modular_parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda",
-                                help="Torch policy/optimizer device (default cuda; MuJoCo stays on CPU).")
+    modular_parser.add_argument("--device", choices=("cuda", "cpu"), default="cpu",
+                                help="Torch policy/optimizer device (default cpu; MuJoCo stays on CPU or Warp CUDA).")
     modular_parser.add_argument("--total-timesteps", type=int,
                                 help="Training budget; defaults to 10,000,000 outside --smoke.")
+    modular_parser.add_argument("--num-envs", type=int,
+                                help="Override vector world count (CUDA defaults to 640).")
+    modular_parser.add_argument("--n-steps", type=int,
+                                help="Override PPO steps per world per rollout (CUDA defaults to 25).")
+    modular_parser.add_argument("--batch-size", type=int,
+                                help="Override PPO minibatch size (CUDA defaults to 2000).")
+    modular_parser.add_argument("--reuse-bank", type=Path,
+                                help="Upload a checked local measured goal-bank bundle; skips remote bank scan.")
     modular_parser.add_argument("--smoke", action="store_true",
                                 help="Run the short pipeline check; this is not a quality evaluation.")
 
@@ -693,7 +867,7 @@ def cli():
         sub.add_argument("--host", required=True, help="SSH config alias.")
         sub.add_argument("--session", required=True)
 
-    fetch_parser = commands.add_parser("fetch", help="Verify and publish a new local checkpoint snapshot.")
+    fetch_parser = commands.add_parser("fetch", help="Verify and publish a completed run or safe live snapshot.")
     fetch_source = fetch_parser.add_mutually_exclusive_group(required=True)
     fetch_source.add_argument("--source", type=Path, help="Local Conti run directory for offline transfer checks.")
     fetch_source.add_argument("--host", help="SSH config alias for rsync.")
@@ -726,6 +900,8 @@ def cli():
                 args.host, args.repo, args.session,
                 config=args.config, device=args.device,
                 total_timesteps=args.total_timesteps, smoke=args.smoke,
+                num_envs=args.num_envs, n_steps=args.n_steps,
+                batch_size=args.batch_size, reuse_bank=args.reuse_bank,
             )
             print(f"Started modular PPO tmux session {session} on {args.host}.")
         elif args.command == "status":

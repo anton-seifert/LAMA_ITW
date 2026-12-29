@@ -125,16 +125,21 @@ Checkpoint-Ordner.
 abgetrennten `tmux`-Sitzung über einen bereits eingerichteten SSH-Host. Es
 erzeugt keine Instanz und kopiert keinen Checkout. Auf dem Host müssen der
 passende Branch, `tmux`, der Projekt-Checkout und dessen `.venv` mit den
-Projekt-Abhängigkeiten bereits vorhanden sein. Für den aktuell unterstützten
-CPU-Pfad genügt CPU-PyTorch; CUDA-fähiges PyTorch ist erst nötig, nachdem der
-MuJoCo-Warp-Adapter eingebaut und geprüft wurde. `--host` ist ein SSH-Config-Alias;
-Zugangsdaten bleiben in SSH-Konfiguration und Agent.
+Projekt-Abhängigkeiten bereits vorhanden sein. Für CUDA braucht die `.venv`
+CUDA-fähiges PyTorch sowie das optionale `.[warp-check]`-Extra.
+`--host` ist ein SSH-Config-Alias; Zugangsdaten bleiben in SSH-Konfiguration
+und Agent.
 
 Der kurze CPU-Smoke verwendet die reduzierte Smoke-Config. Er prüft die
-Pipeline, nicht die Policyqualität. CUDA-Ausführung ist im aktuellen Runner
-noch gesperrt: MuJoCo läuft derzeit Schritt für Schritt auf der CPU. Erst nach
-Einbau und Review des batched MuJoCo-Warp-Adapters wird der CUDA-Pfad
-freigeschaltet.
+Pipeline, nicht die Policyqualität. Der MuJoCo-Warp-Backend mit CUDA Graph ist
+integriert und wurde mit 2, 640, 1600 und 3200 Welten auf endliche Zustände
+geprüft. Ein gemessener Startzustand stimmt nach Force-Refresh über 100
+Physikschritte mit der CPU-Referenz überein; maximale Sensorabweichung war
+0,0013 m/s². Der erste einzelne 40k CUDA-Trainer-Smoke zeigte einen Fehler in
+der Biege-Strafskalierung (Grad statt Radiant) und keine Policyqualität.
+Dieser Fehler ist behoben; ein erneuter Trainer-Smoke mit der gemessenen
+Torque-Bank ist noch offen. CUDA-Ausführung und Durchsatz gelten daher als
+geprüft, ein Trainingslauf ist damit nicht qualitativ freigegeben.
 
 ```bash
 conti-vast start-modular \
@@ -146,8 +151,10 @@ conti-vast reconnect --host vast-profile --session conti-cpu-smoke
 ```
 
 Für ein vollständiges Training beträgt das Standardbudget 10.000.000
-Transitions. `--device cpu` ist aktuell verfügbar. W&B wird nicht verwendet.
-Metriken und Laufereignisse bleiben lokal unter `tracking/`.
+Transitions. `--device cuda` nutzt standardmäßig 640 Welten, 25 PPO-Schritte
+und Minibatches zu 2000; diese Werte lassen sich mit `--num-envs`, `--n-steps`
+und `--batch-size` überschreiben. `--device cpu` bleibt verfügbar. W&B wird
+nicht verwendet. Metriken und Laufereignisse bleiben lokal unter `tracking/`.
 
 ```bash
 conti-vast start-modular \
@@ -155,15 +162,17 @@ conti-vast start-modular \
   --session conti-cpu-full --device cpu --total-timesteps 10000000
 ```
 
-Nach Freigabe des Warp-Adapters startet derselbe Befehl mit
-`--device cuda`; bis dahin weist `start-modular --device cuda` die Anfrage vor
-der SSH-Verbindung zurück.
+Eine gemessene Bank kann ihren teuren Remote-Scan überspringen. Der Launcher
+prüft lokal Bank- und Checkpoint-Hashes und lädt nur die Bank mit der
+erforderlichen Provenienz hoch. Die modulare Aktion ist auf 5 mN·m begrenzt;
+das Profil behält sein physisches Motorlimit von 0,2 N·m.
 
 ```bash
-# Erst nach Einbau und Review des MuJoCo-Warp-Adapters
 conti-vast start-modular \
   --host vast-profile --repo /srv/lama \
-  --session conti-gpu-smoke --device cuda --smoke
+  --session conti-gpu-smoke --device cuda \
+  --total-timesteps 40000 --num-envs 1600 --n-steps 25 --batch-size 2000 \
+  --reuse-bank /path/to/checked-run/results/goal_bank.npz
 ```
 
 Optional ersetzt `--config PATH` die versionierte
@@ -175,8 +184,10 @@ Terminal an dieselbe Sitzung.
 **Vollständigen Run zurückholen.** `fetch` erkennt die modulare Run-ID und
 überträgt `checkpoint/`, `results/`, `tracking/` und `run_manifest.json`. Vor
 der lokalen Veröffentlichung prüft es die SHA-256-Werte aller im Manifest
-gelisteten Dateien. Dazu gehören die Policy, XML, aufgelöste Config, der
-gemessene Goal-Bank, Evaluations- und Replaydaten sowie CSV/JSONL-Tracking.
+gelisteten Dateien. Es akzeptiert sowohl ein vollständiges Run-Bundle als auch
+einen konsistenten, noch laufenden Snapshot mit `latest_policy.npz`, Goal-Bank,
+resolved config und Tracking. Bei einem Snapshot mitten im Datei-Update schlägt
+die Hashprüfung fehl; `fetch` kann nach dem nächsten PPO-Update erneut laufen.
 Das vollständige Run-Bundle ist für die feste Zielmenge nötig.
 
 ```bash
