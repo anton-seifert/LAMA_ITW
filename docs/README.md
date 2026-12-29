@@ -6,6 +6,7 @@ Entscheidung hält fest, was daraus übernommen oder offengelassen wurde.
 
 ## Issue #27 · GPU-Pfad für vier Conti-Module
 
+- [G: 10M-PPO-Lauf und CPU-Replay](experiments/conti-vast-g.md)
 - [H: modularer CPU/Warp-Backend- und CUDA-Graph-Smoke](experiments/conti-modular-h.md)
 - [Entscheidung zum modularen Conti-Training](decisions/conti-modular.md)
 - [VAST- und C/D-Experimenthistorie](experiments/conti-vast.md)

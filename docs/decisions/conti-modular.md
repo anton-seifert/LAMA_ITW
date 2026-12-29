@@ -15,22 +15,28 @@ XML muss nach Entfernen genau dieses Paars bytegleich zum Single-IMU-Modell
 sein. qpos/qvel/ctrl und vier Motoren bleiben unverändert. Die beobachteten
 6 bzw. 12 Sensorwerte sind die TCP- bzw. TCP-plus-Boundary-Daten.
 
-Der 3200-Welten-CUDA-Graph-Smoke rechtfertigt den nächsten Schritt mit dem
-gemessenen Start-/Zieladapter. Er ist kein Training und keine Freigabe für
-Policyqualität. Ein 10-Mio.-PPO-Lauf beginnt erst, wenn der Adapter auf CUDA
-dieselben Reset-, Reward-, Done- und Sensorverträge wie der CPU-Pfad hält und
-ein kurzer End-to-End-PPO-Smoke einschließlich Checkpoint-Replay besteht.
-Der 10-Mio.-Wert bleibt ein Transitionsbudget; 3200 Welten × 25 Vectorsteps
-ergeben rechnerisch 80 000 Übergänge je Update, also 125 Updates.
+Nach dem 3200-Welten-CUDA-Graph-Smoke wurde ein vollständiger 10-Mio.-PPO-Lauf
+auf CUDA ausgeführt. Er nutzte Seed 42, 1600 Welten, 25 Schritte pro Rollout
+und 250 Updates. Derselbe gespeicherte Checkpoint wurde auf CPU gegen dieselbe
+8-Fall-Testbank replayt; Erfolg, Timeout- und Floor-Flags stimmten überein,
+und die numerischen Trace-Abweichungen blieben klein (Einzelwerte im
+[G-Bericht](../experiments/conti-vast-g.md)). Damit ist der Ablauf für diese
+eine Konfiguration durchgelaufen. Das ist keine Policy-Freigabe und schließt
+weder das offene C2-Toleranz-Gate noch den Vergleich über mehrere Seeds.
+
+Die 10-Mio.-Zahl ist ein Transitionsbudget. Beim dokumentierten Lauf waren
+1600 Welten × 25 Vectorsteps = 40 000 Übergänge je Update, also 250 Updates.
+Die H-Graphrechnung mit 3200 Welten × 25 = 80 000 Übergängen und 125 Updates
+bleibt eine separate Budgetvariante.
 
 ## Warum und wann erneut prüfen
 
-Der gemessene Warp-Durchsatz ist ein Software- und Physiksmoke ohne PPO-
-Optimierung. Die lokale GTX 980 Ti kann mit dem installierten Torch-Wheel kein
-CUDA ausführen; für die Graphmessung wurde daher ein Remote-RTX-4090 verwendet.
-Die CPU-Contracttests bestanden, und die Remote-Graphläufe erzeugten endliche
-Sensoren. Das belegt weder eine bessere Policy noch Robustheit, Benchmark-
-Speedup des vollständigen PPO-Laufs, Hardwaretauglichkeit oder Sim-to-real.
+Die H-Durchsatzmessung ist ein Software- und Physiksmoke ohne PPO-Optimierung.
+Der G-Lauf misst PPO-Ausführung, aber nur mit einem Seed und acht gehaltenen
+Testzellen. Die lokale GTX 980 Ti kann mit dem installierten Torch-Wheel kein
+CUDA ausführen; Graph- und Trainingsmessungen stammen daher von einem Remote-
+RTX-4090. Das belegt keine Policyverbesserung über mehrere Seeds, Robustheit,
+Hardwaretauglichkeit oder Sim-to-real.
 
 Erneut entscheiden, wenn eine neue Modulmechanik oder ein nicht passiv
 abgeleiteter Sensorstart hinzukommt, wenn der gemessene-Zieladapter beim

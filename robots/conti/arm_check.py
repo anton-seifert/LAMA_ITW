@@ -54,7 +54,9 @@ def stress(env, seed):
     # These are trial acceptance criteria, not mechanical limits in the simulation.
     passed = (peak_slide <= 1e-5 and peak_compression < .018 and min_z > .4
               and peak_angle < 45 and poses[5][2] > 490 and np.linalg.norm(poses[5][:2]) < 1)
-    return dict(seed=seed, passed=bool(passed), peak_extension_um=max(0., peak_slide * 1e6),
+    return dict(seed=seed, passed=bool(passed),
+                max_control_torque_nm=float(np.max(model.actuator_ctrlrange[:, 1])),
+                peak_extension_um=max(0., peak_slide * 1e6),
                 peak_compression_mm=peak_compression * 1000, min_tcp_height_mm=min_z * 1000,
                 max_module_deg=peak_angle, tcp_after_holds_mm=poses)
 

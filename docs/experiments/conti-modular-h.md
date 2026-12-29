@@ -1,9 +1,11 @@
 # Issue #27 · H: Modulares Conti-Backend und CUDA Graph
 
-**Stand 29.12.2026 ·** Branch `codex/conti-vast-ai`; Backend-Code bis
-`d659a9f`. H ist ein optionaler Viermodulpfad. Er ersetzt weder den
-Standardrunner noch die fünfmodulige Parametrik und löst die frühere
-Cross-Backend-Abweichung in C/D nicht.
+**Stand 29.12.2026 ·** Branch `codex/conti-vast-ai` bei `9357f90`. Die hier
+beschriebenen H-Graphmessungen stammen aus einem geprüften Bundle von
+`d659a9f`; der aktuelle Branch generalisiert den modularen Trainer weiter.
+H ist ein optionaler Viermodulpfad. Er ersetzt weder den Standardrunner noch
+die fünfmodulige Parametrik und löst die frühere Cross-Backend-Abweichung in
+C/D nicht.
 
 ## Modell und Vertrag
 
@@ -65,8 +67,9 @@ wird deshalb NVML berichtet. Die gemessene Rate ist nur Physik- und Sensor-
 Durchsatz; sie enthält keinen PPO-Update-Nachweis. Bei 3200 Welten und 25
 Controlschritten pro Rollout wären es 80 000 Übergänge pro Update und 125
 Updates für 10 Mio. Übergänge. Das ist eine Budgetrechnung, kein absolviertes
-Training. Die separate 1600-Welten-Messung ist noch nicht mit vollständigen
-Zeit- und Speicherwerten dokumentiert.
+Training. Die PPO-Messung mit 1600 Welten steht separat im
+[G-Bericht](conti-vast-g.md). Sie ist keine isolierte Graph- oder
+Physikmessung und ersetzt deren Init-, Capture- und Speicherdaten nicht.
 
 ## Reproduktion
 

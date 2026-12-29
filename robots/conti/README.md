@@ -135,11 +135,14 @@ Pipeline, nicht die Policyqualität. Der MuJoCo-Warp-Backend mit CUDA Graph ist
 integriert und wurde mit 2, 640, 1600 und 3200 Welten auf endliche Zustände
 geprüft. Ein gemessener Startzustand stimmt nach Force-Refresh über 100
 Physikschritte mit der CPU-Referenz überein; maximale Sensorabweichung war
-0,0013 m/s². Der erste einzelne 40k CUDA-Trainer-Smoke zeigte einen Fehler in
-der Biege-Strafskalierung (Grad statt Radiant) und keine Policyqualität.
-Dieser Fehler ist behoben; ein erneuter Trainer-Smoke mit der gemessenen
-Torque-Bank ist noch offen. CUDA-Ausführung und Durchsatz gelten daher als
-geprüft, ein Trainingslauf ist damit nicht qualitativ freigegeben.
+0,0013 m/s². Der erste 40k CUDA-Trainer-Smoke fand einen Fehler in der
+Biege-Strafskalierung (Grad statt Radiant). Nach der Korrektur liefen ein
+weiterer 40k-Smoke und ein vollständiger Lauf mit 10.000.000 Transitions,
+1600 Welten, 25 Rollout-Schritten und Seed 42. Der gespeicherte Checkpoint
+wurde lokal auf CPU gegen dieselbe 8-Fall-Testbank replayt: 7/8 Erfolge,
+ein Timeout, kein Floor-Fehler. Beobachtungs-, Aktions- und TCP-Traces sind
+im [G-Bericht](../../docs/experiments/conti-vast-g.md) paarweise verglichen.
+Das ist ein einzelner Simulationslauf, keine Freigabe der Policyqualität.
 
 ```bash
 conti-vast start-modular \
@@ -153,8 +156,9 @@ conti-vast reconnect --host vast-profile --session conti-cpu-smoke
 Für ein vollständiges Training beträgt das Standardbudget 10.000.000
 Transitions. `--device cuda` nutzt standardmäßig 640 Welten, 25 PPO-Schritte
 und Minibatches zu 2000; diese Werte lassen sich mit `--num-envs`, `--n-steps`
-und `--batch-size` überschreiben. `--device cpu` bleibt verfügbar. W&B wird
-nicht verwendet. Metriken und Laufereignisse bleiben lokal unter `tracking/`.
+und `--batch-size` überschreiben. Der dokumentierte 10M-Lauf setzte 1600
+Welten ausdrücklich. `--device cpu` bleibt verfügbar. W&B wird nicht
+verwendet. Metriken und Laufereignisse bleiben lokal unter `tracking/`.
 
 ```bash
 conti-vast start-modular \

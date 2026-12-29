@@ -284,7 +284,7 @@ class ContiPipelineTests(unittest.TestCase):
                 env = VecNormalize.load(str(path.with_name("vec_normalize.pkl")), env)
                 env.training = False
                 env.norm_reward = False
-                model = PPO.load(path, env=env)
+                model = PPO.load(path, env=env, device="cpu")
                 counts = {key: value.count for key, value in env.obs_rms.items()}
                 obs = env.reset()
                 for _ in range(3):
