@@ -195,9 +195,12 @@ def _validate_module_keys(modules: tuple[dict, ...]) -> None:
             raise ValueError(f"unknown module {index} fields: {sorted(unknown)}")
 
 
-def load_profile(path: str | Path | None = None) -> ModularProfile:
+def load_profile(path: str | Path | None = None, *,
+                 imu_boundary: int | None = None) -> ModularProfile:
     source = Path(path) if path is not None else DEFAULT_PROFILE
     payload = json.loads(source.read_text(encoding="utf-8"))
+    if imu_boundary is not None:
+        payload["imu_boundary"] = imu_boundary
     count, modules, segments, segment_ids = _expand_segments(payload)
     values = {key: value for key, value in payload.items()
               if key not in {"modules", "segments", "module_count"}}
@@ -383,8 +386,9 @@ def _bind_coordinates(model: mujoco.MjModel, profile: ModularProfile) -> None:
                                     for index in range(profile.module_count + 1))
 
 
-def make_model(profile_path: str | Path | None = None):
-    profile = load_profile(profile_path)
+def make_model(profile_path: str | Path | None = None, *,
+               imu_boundary: int | None = None):
+    profile = load_profile(profile_path, imu_boundary=imu_boundary)
     model = mujoco.MjModel.from_xml_string(generate_profile_xml(profile))
     data = mujoco.MjData(model)
     _bind_coordinates(model, profile)
