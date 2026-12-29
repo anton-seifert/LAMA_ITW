@@ -1,0 +1,512 @@
+"""Measured-goal Gym environment and deterministic vector adapter for Torch PPO.
+
+Every start and goal comes from a settled state of the same four-module model.
+The actor sees motor-side signals, instrumented IMUs, and a world-frame target;
+MuJoCo generalized coordinates and tendon state remain simulator-only.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from itertools import product
+import math
+import time
+
+import gymnasium as gym
+import mujoco
+import numpy as np
+
+from robots.conti import experimental_profile
+
+
+@dataclass(frozen=True)
+class MeasuredPose:
+    """One stable, measured endpoint and its matching simulator state."""
+
+    qpos: np.ndarray
+    qvel: np.ndarray
+    ctrl: np.ndarray
+    tcp_m: np.ndarray
+    cell: tuple[int, int, int]
+
+
+@dataclass(frozen=True)
+class GoalBank:
+    """Nonoverlapping measured target-cell splits with train starts."""
+
+    train: tuple[MeasuredPose, ...]
+    validation: tuple[MeasuredPose, ...]
+    test: tuple[MeasuredPose, ...]
+    candidate_count: int
+    stable_count: int
+    unique_count: int
+    rejected: dict[str, int]
+    build_time_s: float
+
+    @property
+    def starts(self) -> tuple[MeasuredPose, ...]:
+        # Evaluation deliberately uses the same measured start distribution.
+        return self.train
+
+
+def _floor_contact(model, data, floor_id: int) -> bool:
+    return any(contact.geom1 == floor_id or contact.geom2 == floor_id
+               for contact in data.contact)
+
+
+def _settled_pose(model, data, profile, torque, bank_config) -> tuple[MeasuredPose | None, str]:
+    """Settle one constant-torque pose and enforce the 100-ms quiet window."""
+    dt = float(model.opt.timestep)
+    timeout_steps = math.ceil(float(bank_config["settle_timeout_s"]) / dt)
+    quiet_steps = math.ceil(float(bank_config["settle_window_s"]) / dt)
+    tcp_speed_limit = float(bank_config["tcp_speed_limit_m_s"])
+    hinge_limit = float(bank_config["hinge_speed_limit_rad_s"])
+    slide_limit = float(bank_config["slide_speed_limit_m_s"])
+    slides = model.jnt_type[model.dof_jntid] == mujoco.mjtJoint.mjJNT_SLIDE
+    velocity_limits = np.where(slides, slide_limit, hinge_limit)
+    tcp_id = model.site("tcp").id
+    floor_id = model.geom("floor").id
+    velocity = np.empty(6, dtype=np.float64)
+    quiet_since = None
+    for step_index in range(timeout_steps):
+        experimental_profile.step(model, data, profile, control=torque)
+        mujoco.mj_forward(model, data)
+        if data.warning.number.any() or not np.isfinite(data.qpos).all() or not np.isfinite(data.qvel).all():
+            return None, "warning_or_nonfinite"
+        if _floor_contact(model, data, floor_id):
+            return None, "floor_contact"
+        mujoco.mj_objectVelocity(model, data, mujoco.mjtObj.mjOBJ_SITE,
+                                 tcp_id, velocity, 0)
+        quiet = (np.linalg.norm(velocity[3:]) < tcp_speed_limit
+                 and np.all(np.abs(data.qvel) < velocity_limits))
+        if quiet:
+            if quiet_since is None:
+                quiet_since = step_index
+            if step_index - quiet_since >= quiet_steps:
+                tcp = np.asarray(data.site_xpos[tcp_id], dtype=np.float64).copy()
+                return MeasuredPose(
+                    np.asarray(data.qpos, dtype=np.float64).copy(),
+                    np.asarray(data.qvel, dtype=np.float64).copy(),
+                    np.asarray(torque, dtype=np.float64).copy(), tcp,
+                    (0, 0, 0),
+                ), "settled"
+        else:
+            quiet_since = None
+    return None, "settle_timeout"
+
+
+def build_goal_bank(model, profile, config: dict, *, progress=None) -> GoalBank:
+    """Measure steady TCP endpoints, quantize cells, and split goals before PPO.
+
+    Candidate torques are the Cartesian product of the configured values. A
+    candidate is admitted only after the same TCP/per-DOF velocity window used
+    by normal reset checks. Duplicate target cells are deduplicated before the
+    seeded train/validation/test split.
+    """
+    bank_config = config["goal_bank"]
+    levels = np.asarray(bank_config["torque_levels_nm"], dtype=np.float64)
+    operating_limit = float(profile.operating_limit_nm)
+    if np.any(levels > operating_limit):
+        raise ValueError("goal-bank torque levels exceed the profile operating limit.")
+    if len(levels) != len(np.unique(levels)):
+        raise ValueError("goal-bank torque levels must be unique.")
+    cell_size = float(bank_config["cell_size_m"])
+    requested = (int(bank_config["train_cells"]),
+                 int(bank_config["validation_cells"]), int(bank_config["test_cells"]))
+    candidates = list(product(levels.tolist(), repeat=model.nu))
+    if not candidates:
+        raise ValueError("The goal-bank candidate set is empty.")
+    data = mujoco.MjData(model)
+    unique: dict[tuple[int, int, int], MeasuredPose] = {}
+    rejected: dict[str, int] = {}
+    stable_count = 0
+    started = time.perf_counter()
+    for index, torque in enumerate(candidates):
+        mujoco.mj_resetData(model, data)
+        torque_array = np.asarray(torque, dtype=np.float64)
+        data.ctrl[:] = torque_array
+        pose, reason = _settled_pose(model, data, profile, torque_array, bank_config)
+        if pose is None:
+            rejected[reason] = rejected.get(reason, 0) + 1
+        else:
+            stable_count += 1
+            cell = tuple(np.floor(pose.tcp_m / cell_size + 0.5).astype(np.int64).tolist())
+            if cell not in unique:
+                unique[cell] = MeasuredPose(pose.qpos, pose.qvel, pose.ctrl, pose.tcp_m, cell)
+        if progress is not None:
+            progress(index + 1, len(candidates), len(unique), rejected.copy())
+
+    if len(unique) < sum(requested):
+        raise RuntimeError(
+            "Insufficient stable, unique measured goal cells: "
+            f"requested train/validation/test={requested}, available={len(unique)}, "
+            f"stable_candidates={stable_count}; "
+            f"rejected={rejected}. Increase candidate levels or adjust the measured-cell size."
+        )
+    all_cells = list(unique)
+    rng = np.random.default_rng(int(bank_config["split_seed"]))
+    order = rng.permutation(len(all_cells))
+    train_count, validation_count, test_count = requested
+    train_cells = [all_cells[index] for index in order[:train_count]]
+    validation_cells = [all_cells[index] for index in order[train_count:train_count + validation_count]]
+    test_cells = [all_cells[index] for index in order[train_count + validation_count:
+                                                     train_count + validation_count + test_count]]
+    train = tuple(unique[cell] for cell in train_cells)
+    validation = tuple(unique[cell] for cell in validation_cells)
+    test = tuple(unique[cell] for cell in test_cells)
+    sets = [set(train_cells), set(validation_cells), set(test_cells)]
+    if (sets[0] & sets[1]) or (sets[0] & sets[2]) or (sets[1] & sets[2]):
+        raise RuntimeError("Measured target-cell split contains a duplicate cell.")
+    return GoalBank(train, validation, test, len(candidates),
+                    stable_count, len(unique), rejected,
+                    time.perf_counter() - started)
+
+
+def save_goal_bank(path, bank: GoalBank) -> None:
+    """Write portable numeric arrays only; loading never enables pickle."""
+    values = {
+        "candidate_count": np.asarray(bank.candidate_count, dtype=np.int64),
+        "stable_count": np.asarray(bank.stable_count, dtype=np.int64),
+        "unique_count": np.asarray(bank.unique_count, dtype=np.int64),
+        "build_time_s": np.asarray(bank.build_time_s, dtype=np.float64),
+        "rejected_names": np.asarray(sorted(bank.rejected), dtype="U32"),
+        "rejected_counts": np.asarray([bank.rejected[key] for key in sorted(bank.rejected)], dtype=np.int64),
+    }
+    for split_name in ("train", "validation", "test"):
+        poses = getattr(bank, split_name)
+        values[f"{split_name}_qpos"] = np.stack([pose.qpos for pose in poses]).astype(np.float64)
+        values[f"{split_name}_qvel"] = np.stack([pose.qvel for pose in poses]).astype(np.float64)
+        values[f"{split_name}_ctrl"] = np.stack([pose.ctrl for pose in poses]).astype(np.float64)
+        values[f"{split_name}_tcp_m"] = np.stack([pose.tcp_m for pose in poses]).astype(np.float64)
+        values[f"{split_name}_cell"] = np.asarray([pose.cell for pose in poses], dtype=np.int64)
+    _write_safe_npz(path, values)
+
+
+def load_goal_bank(path) -> GoalBank:
+    """Load a previously measured, non-pickle target bank."""
+    with np.load(path, allow_pickle=False) as archive:
+        def poses_for(name):
+            return tuple(MeasuredPose(q.copy(), v.copy(), c.copy(), tcp.copy(), tuple(cell.tolist()))
+                         for q, v, c, tcp, cell in zip(
+                             archive[f"{name}_qpos"], archive[f"{name}_qvel"],
+                             archive[f"{name}_ctrl"], archive[f"{name}_tcp_m"],
+                             archive[f"{name}_cell"], strict=True))
+
+        rejected = dict(zip(archive["rejected_names"].tolist(),
+                            archive["rejected_counts"].tolist(), strict=True))
+        return GoalBank(poses_for("train"), poses_for("validation"), poses_for("test"),
+                        int(archive["candidate_count"]), int(archive["stable_count"]),
+                        int(archive["unique_count"]), rejected, float(archive["build_time_s"]))
+
+
+def _write_safe_npz(path, arrays: dict[str, np.ndarray]) -> None:
+    path = str(path)
+    for key, value in arrays.items():
+        array = np.asarray(value)
+        if array.dtype.hasobject:
+            raise TypeError(f"Refusing object array {key!r} in a portable NPZ.")
+    with open(path, "wb") as stream:
+        np.savez_compressed(stream, **arrays)
+
+
+class ObservationLayout:
+    """Flat float32 actor layout, refreshed after the 10-ms control period.
+
+    Channel order is four motor-side actuator angles relative to the XML home
+    pose [rad], four actuator velocities [rad/s], four applied motor torques
+    [N m], then local TCP accelerometer XYZ [m/s²] and gyro XYZ [rad/s]. Dual
+    IMU appends the same six local channels from the configured internal module
+    boundary. The last three values are target XYZ in the world frame [m].
+    Simulator qpos/qvel, tendon state, and TCP truth never enter actor inputs.
+    """
+
+    def __init__(self, model, dual_imu: bool):
+        by_site: dict[int, dict[int, int]] = {}
+        kinds = (mujoco.mjtSensor.mjSENS_ACCELEROMETER, mujoco.mjtSensor.mjSENS_GYRO)
+        for sensor_id, kind in enumerate(model.sensor_type):
+            if kind in kinds:
+                site_id = int(model.sensor_objid[sensor_id])
+                channels = by_site.setdefault(site_id, {})
+                if kind in channels:
+                    raise ValueError(f"Duplicate IMU channel at site {model.site(site_id).name!r}.")
+                channels[kind] = int(model.sensor_adr[sensor_id])
+        tcp_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "tcp")
+        if len(by_site.get(tcp_id, {})) != 2:
+            raise ValueError("The TCP site requires an accelerometer and gyro.")
+        sites = [tcp_id]
+        if dual_imu:
+            extra = [site for site, channels in by_site.items() if site != tcp_id and len(channels) == 2]
+            if len(extra) != 1:
+                raise ValueError("Dual IMU requires exactly one additional accelerometer/gyro site.")
+            sites.append(extra[0])
+        self.sensor_indices = np.asarray([
+            by_site[site][kind] + axis for site in sites for kind in kinds for axis in range(3)
+        ], dtype=np.int64)
+        self.sensor_types = np.asarray([
+            "accel" if kind == mujoco.mjtSensor.mjSENS_ACCELEROMETER else "gyro"
+            for site in sites for kind in kinds for _axis in range(3)
+        ], dtype="U5")
+        reference = mujoco.MjData(model)
+        mujoco.mj_forward(model, reference)
+        self.home_angles_rad = np.asarray(reference.actuator_length, dtype=np.float64).copy()
+        if model.nu != 4:
+            raise ValueError(f"Modular actor requires 4 motors; model has {model.nu}.")
+        self.size = 3 * model.nu + len(self.sensor_indices) + 3
+
+    def read(self, data, target_m, action, rng, sensor_dr, sensor_bias, sensor_gain):
+        motor = np.concatenate((
+            data.actuator_length - self.home_angles_rad,
+            data.actuator_velocity,
+            data.ctrl,
+        )).astype(np.float64)
+        sensors = np.asarray(data.sensordata[self.sensor_indices], dtype=np.float64).copy()
+        for kind in ("accel", "gyro"):
+            mask = self.sensor_types == kind
+            noise = float(sensor_dr.get(f"{kind}_noise_std", 0.0))
+            sensors[mask] = (sensors[mask] * sensor_gain[mask] + sensor_bias[mask]
+                             + rng.normal(0.0, noise, size=int(mask.sum())))
+        obs = np.concatenate((motor, sensors, np.asarray(target_m, dtype=np.float64)))
+        if obs.shape != (self.size,) or not np.isfinite(obs).all():
+            raise FloatingPointError("The modular actor observation is non-finite or has the wrong shape.")
+        return obs.astype(np.float32)
+
+
+class ModularTorchEnv(gym.Env):
+    """One settled-start goal-reaching episode using the glass profile."""
+
+    metadata = {"render_modes": []}
+
+    def __init__(self, model, profile, config: dict, bank: GoalBank, *, seed: int, split="train"):
+        if split not in ("train", "validation", "test"):
+            raise ValueError("split must be train, validation, or test.")
+        self.model = model
+        self.profile = profile
+        self.config = config
+        self.bank = bank
+        self.split = split
+        self.rng = np.random.default_rng(seed)
+        self.data = mujoco.MjData(model)
+        self.layout = ObservationLayout(model, bool(config["observation"]["dual_imu"]))
+        self.action_space = gym.spaces.Box(-1.0, 1.0, shape=(model.nu,), dtype=np.float32)
+        self.observation_space = gym.spaces.Box(-np.inf, np.inf, shape=(self.layout.size,), dtype=np.float32)
+        self.max_steps = int(config["max_episode_steps"])
+        self.goal_radius_m = float(config["goal_radius_m"])
+        self.hold_steps_required = int(config["hold_steps"])
+        self.floor_id = model.geom("floor").id
+        self.tcp_id = model.site("tcp").id
+        self._split_poses = getattr(bank, split)
+        self._starts = bank.starts
+        minimum_distance = float(config["goal_bank"]["minimum_goal_start_distance_m"])
+        self._valid_starts = []
+        for goal in self._split_poses:
+            indices = [index for index, start in enumerate(self._starts)
+                       if np.linalg.norm(goal.tcp_m - start.tcp_m) >= minimum_distance]
+            if not indices:
+                raise ValueError(
+                    f"Measured {split} goal cell {goal.cell} has no matched start at least "
+                    f"{minimum_distance:g} m away. Adjust the bank or minimum distance."
+                )
+            self._valid_starts.append(np.asarray(indices, dtype=np.int64))
+        self._steps = 0
+        self._hold_steps = 0
+        self._return = 0.0
+        self._last_action = np.zeros(model.nu, dtype=np.float32)
+        self._previous_distance = 0.0
+        self._sensor_bias = np.zeros(len(self.layout.sensor_indices), dtype=np.float64)
+        self._sensor_gain = np.ones(len(self.layout.sensor_indices), dtype=np.float64)
+        self.target_m = np.zeros(3, dtype=np.float64)
+        self.start_index = 0
+        self.target_index = 0
+
+    def _select_indices(self, options):
+        if options is not None and ("start_index" in options or "target_index" in options):
+            goal_index = int(options.get("target_index", 0))
+            start_index = int(options.get("start_index", 0))
+            if not 0 <= goal_index < len(self._split_poses):
+                raise ValueError("target_index is outside the configured goal split.")
+            if start_index not in self._valid_starts[goal_index].tolist():
+                raise ValueError("start_index is not a valid matched start for target_index.")
+            return start_index, goal_index
+        goal_index = int(self.rng.integers(len(self._split_poses)))
+        starts = self._valid_starts[goal_index]
+        return int(starts[self.rng.integers(len(starts))]), goal_index
+
+    def _move_target_marker(self):
+        body_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "target")
+        if body_id >= 0:
+            mocap_id = int(self.model.body_mocapid[body_id])
+            if mocap_id >= 0:
+                self.data.mocap_pos[mocap_id] = self.target_m
+
+    def reset(self, *, seed: int | None = None, options: dict | None = None):
+        super().reset(seed=seed)
+        if seed is not None:
+            self.rng = np.random.default_rng(seed)
+        self.start_index, self.target_index = self._select_indices(options)
+        start = self._starts[self.start_index]
+        goal = self._split_poses[self.target_index]
+        self.target_m = goal.tcp_m.copy()
+        mujoco.mj_resetData(self.model, self.data)
+        self.data.qpos[:] = start.qpos
+        self.data.qvel[:] = start.qvel
+        self.data.ctrl[:] = start.ctrl
+        self.data.time = 0.0
+        self.data.qfrc_applied[:] = 0.0
+        self._move_target_marker()
+        mujoco.mj_forward(self.model, self.data)
+        self._steps = 0
+        self._hold_steps = 0
+        self._return = 0.0
+        self._last_action = np.zeros(self.model.nu, dtype=np.float32)
+        self._previous_distance = float(np.linalg.norm(self.data.site_xpos[self.tcp_id] - self.target_m))
+        sensor_dr = self.config["observation"]["sensor_dr"]
+        bias = np.zeros(len(self.layout.sensor_indices), dtype=np.float64)
+        gain = np.ones(len(self.layout.sensor_indices), dtype=np.float64)
+        accel_mask = self.layout.sensor_types == "accel"
+        gyro_mask = self.layout.sensor_types == "gyro"
+        bias[accel_mask] = self.rng.normal(
+            0, float(sensor_dr.get("accelerometer_bias_std", 0)), int(accel_mask.sum()))
+        bias[gyro_mask] = self.rng.normal(
+            0, float(sensor_dr.get("gyro_bias_std", 0)), int(gyro_mask.sum()))
+        gain[:] = self.rng.normal(1, float(sensor_dr.get("gain_std", 0)), len(gain))
+        self._sensor_bias = bias
+        self._sensor_gain = gain
+        self._last_torque = start.ctrl.copy()
+        obs = self.layout.read(self.data, self.target_m, self._last_action,
+                               self.rng, sensor_dr, self._sensor_bias, self._sensor_gain)
+        info = {
+            "split": self.split,
+            "start_index": self.start_index,
+            "target_index": self.target_index,
+            "start_cell": list(start.cell),
+            "target_cell": list(goal.cell),
+            "start_tcp_m": start.tcp_m.copy(),
+            "target_m": self.target_m.copy(),
+            "start_torque_nm": start.ctrl.copy(),
+            "initial_distance_m": self._previous_distance,
+            "reset_is_measured_settled_state": True,
+        }
+        return obs, info
+
+    def _observe(self):
+        sensor_dr = self.config["observation"]["sensor_dr"]
+        return self.layout.read(self.data, self.target_m, self._last_action,
+                                self.rng, sensor_dr, self._sensor_bias, self._sensor_gain)
+
+    def step(self, action):
+        action = np.asarray(action, dtype=np.float32)
+        if action.shape != (self.model.nu,) or not np.isfinite(action).all():
+            raise ValueError("Action must be four finite values in [-1, 1].")
+        action = np.clip(action, -1.0, 1.0)
+        torque = (action.astype(np.float64) + 1.0) * (0.5 * float(self.profile.operating_limit_nm))
+        torque = np.clip(torque, self.model.actuator_ctrlrange[:, 0],
+                         self.model.actuator_ctrlrange[:, 1])
+        self._steps += 1
+        experimental_profile.step(
+            self.model, self.data, self.profile, nstep=self.frame_skip, control=torque)
+        mujoco.mj_forward(self.model, self.data)
+        if self.data.warning.number.any() or not np.isfinite(self.data.qpos).all() or not np.isfinite(self.data.qvel).all():
+            raise FloatingPointError(f"MuJoCo warning or nonfinite state at control step {self._steps}.")
+        tcp = np.asarray(self.data.site_xpos[self.tcp_id], dtype=np.float64).copy()
+        distance = float(np.linalg.norm(tcp - self.target_m))
+        floor_crash = _floor_contact(self.model, self.data, self.floor_id)
+        reached = distance <= self.goal_radius_m
+        self._hold_steps = self._hold_steps + 1 if reached else 0
+        success = self._hold_steps >= self.hold_steps_required and not floor_crash
+        timeout = self._steps >= self.max_steps
+        angles_deg = np.asarray(experimental_profile.snapshot(self.model, self.data, self.profile)["module_bend_deg"], dtype=float)
+        excess = np.maximum(np.deg2rad(angles_deg) - math.radians(self.profile.bend_reward_threshold_deg), 0.0)
+        weights = self.config["reward"]
+        action_delta = torque - self._last_torque
+        components = {
+            "distance": -float(weights["distance_weight"]) * distance,
+            "progress": float(weights["progress_weight"]) * (self._previous_distance - distance),
+            "in_range": float(weights["in_range_weight"]) if reached else 0.0,
+            "success": float(weights["success_bonus"]) if success else 0.0,
+            "bending": -float(weights["bending_weight"]) * float(excess @ excess),
+            "action_delta": -float(weights["action_delta_weight"]) * float(action_delta @ action_delta),
+            "floor_crash": -float(weights["floor_crash_penalty"]) if floor_crash else 0.0,
+            "timeout": -float(weights["timeout_penalty"]) if timeout and not (success or floor_crash) else 0.0,
+        }
+        reward = float(sum(components.values()))
+        self._previous_distance = distance
+        self._last_torque = torque.copy()
+        self._last_action = action.copy()
+        self._return += reward
+        terminated = bool(success or floor_crash)
+        truncated = bool(timeout and not terminated)
+        info = {
+            "split": self.split,
+            "start_index": self.start_index,
+            "target_index": self.target_index,
+            "start_cell": list(self._starts[self.start_index].cell),
+            "target_cell": list(self._split_poses[self.target_index].cell),
+            "target_m": self.target_m.copy(),
+            "tcp_m": tcp,
+            "distance_m": distance,
+            "module_bend_deg": angles_deg,
+            "floor_crash": bool(floor_crash),
+            "is_success": bool(success),
+            "hold_steps": int(self._hold_steps),
+            "steps": int(self._steps),
+            "motor_torque_nm": np.asarray(torque, dtype=np.float64).copy(),
+            "effort_nm2_step_sum": float(np.sum(np.square(torque))),
+            "reward_components": components.copy(),
+            "episode_return": float(self._return),
+        }
+        obs = self._observe()
+        if not np.isfinite(reward) or not np.isfinite(obs).all():
+            raise FloatingPointError("The modular environment returned a nonfinite reward or observation.")
+        return obs, reward, terminated, truncated, info
+
+    @property
+    def frame_skip(self) -> int:
+        ratio = float(self.config["control_timestep_s"]) / float(self.model.opt.timestep)
+        if not np.isclose(ratio, round(ratio), rtol=0.0, atol=1e-10) or ratio < 1:
+            raise ValueError("control_timestep_s must be an integer multiple of the profile physics step.")
+        return int(round(ratio))
+
+
+class ModularVectorEnv:
+    """Small deterministic vector adapter with terminal snapshots before auto-reset."""
+
+    def __init__(self, model, profile, config: dict, bank: GoalBank, *, count: int, seed: int):
+        if type(count) is not int or count < 1:
+            raise ValueError("Vector environment count must be a positive integer.")
+        child_seeds = np.random.SeedSequence(seed).spawn(count)
+        self.envs = [ModularTorchEnv(model, profile, config, bank,
+                                     seed=int(child.generate_state(1, dtype=np.uint32)[0]))
+                     for child in child_seeds]
+        self.num_envs = count
+        self.observation_size = self.envs[0].layout.size
+        self.action_size = model.nu
+
+    def reset(self):
+        rows = [env.reset()[0] for env in self.envs]
+        return np.stack(rows).astype(np.float32)
+
+    def step(self, actions):
+        actions = np.asarray(actions, dtype=np.float32)
+        if actions.shape != (self.num_envs, self.action_size):
+            raise ValueError("Vector action batch has the wrong shape.")
+        observations = []
+        rewards = np.empty(self.num_envs, dtype=np.float32)
+        terminated = np.zeros(self.num_envs, dtype=np.bool_)
+        truncated = np.zeros(self.num_envs, dtype=np.bool_)
+        infos = []
+        for index, env in enumerate(self.envs):
+            obs, reward, done, timeout, info = env.step(actions[index])
+            rewards[index] = reward
+            terminated[index] = done
+            truncated[index] = timeout
+            if done or timeout:
+                info["terminal_observation"] = obs.copy()
+                info["terminal_terminated"] = bool(done)
+                info["terminal_truncated"] = bool(timeout)
+                obs, reset_info = env.reset()
+                info["reset_info"] = reset_info
+            observations.append(obs)
+            infos.append(info)
+        return (np.stack(observations).astype(np.float32), rewards,
+                terminated, truncated, infos)
+
