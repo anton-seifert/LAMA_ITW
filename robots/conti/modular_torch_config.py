@@ -62,6 +62,9 @@ def validate_config(config: dict) -> None:
     control_period = float(config.get("control_timestep_s", 0.0))
     if not np.isfinite(control_period) or control_period <= 0:
         raise ValueError("control_timestep_s must be finite and positive.")
+    action_limit = float(config.get("action_limit_nm", 0.0))
+    if not np.isfinite(action_limit) or action_limit <= 0:
+        raise ValueError("action_limit_nm must be finite and positive.")
     radius = float(config.get("goal_radius_m", 0.0))
     if not np.isfinite(radius) or radius <= 0:
         raise ValueError("goal_radius_m must be finite and positive.")
@@ -73,6 +76,8 @@ def validate_config(config: dict) -> None:
     if (levels.ndim != 1 or len(levels) < 2 or not np.isfinite(levels).all()
             or np.any(levels < 0) or not np.any(levels > 0)):
         raise ValueError("goal_bank.torque_levels_nm must contain zero and positive finite torques.")
+    if np.any(levels > action_limit):
+        raise ValueError("goal_bank.torque_levels_nm may not exceed action_limit_nm.")
     for key in ("train_cells", "validation_cells", "test_cells"):
         if type(bank.get(key)) is not int or bank[key] < 1:
             raise ValueError(f"goal_bank.{key} must be a positive integer.")

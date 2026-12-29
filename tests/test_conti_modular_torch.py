@@ -20,6 +20,7 @@ from robots.conti.modular_torch_env import (
     ModularVectorEnv,
     ObservationLayout,
     WarpTorchVectorEnv,
+    bending_excess_radians,
     build_goal_bank,
     load_goal_bank,
     save_goal_bank,
@@ -42,7 +43,7 @@ class ModularTorchEnvironmentTests(unittest.TestCase):
         qvel = np.zeros(model.nv, dtype=np.float64)
         cells = ((0, 0, 0), (10, 0, 0), (0, 10, 0), (-10, 0, 0))
         train = tuple(
-            MeasuredPose(qpos.copy(), qvel.copy(), np.full(model.nu, 0.005 * i),
+            MeasuredPose(qpos.copy(), qvel.copy(), np.full(model.nu, 0.005 * i / 3),
                          np.asarray([cell[0] * 0.005, cell[1] * 0.005, 0.39]), cell)
             for i, cell in enumerate(cells)
         )
@@ -55,6 +56,7 @@ class ModularTorchEnvironmentTests(unittest.TestCase):
     def test_goal_bank_splits_measured_cells_without_overlap(self):
         model, profile = self._model_and_profile()
         config = load_config()
+        config["action_limit_nm"] = 0.01
         config["goal_bank"].update(
             torque_levels_nm=[0.0, 0.01], cell_size_m=0.005,
             train_cells=6, validation_cells=5, test_cells=5)
@@ -112,8 +114,21 @@ class ModularTorchEnvironmentTests(unittest.TestCase):
         _, _, _, _, info = env.step(np.full(4, -1.0, dtype=np.float32))
         np.testing.assert_allclose(info["motor_torque_nm"], np.zeros(4), atol=1e-8)
         _, _, _, _, info = env.step(np.full(4, 1.0, dtype=np.float32))
-        np.testing.assert_allclose(info["motor_torque_nm"], np.full(4, profile.operating_limit_nm), atol=1e-7)
+        np.testing.assert_allclose(info["motor_torque_nm"], np.full(4, config["action_limit_nm"]), atol=1e-7)
         env.close()
+
+    def test_bending_penalty_excess_is_in_radians_for_nonzero_error(self):
+        import torch
+
+        angle_deg = np.asarray([50.0, 90.0, 44.0, 0.0], dtype=np.float64)
+        threshold_deg = 45.0
+        cpu_excess = bending_excess_radians(angle_deg, threshold_deg)
+        torch_excess = bending_excess_radians(
+            torch.as_tensor(angle_deg, dtype=torch.float32), threshold_deg).numpy()
+        expected = np.deg2rad(np.maximum(angle_deg - threshold_deg, 0.0))
+        np.testing.assert_allclose(cpu_excess, expected, rtol=0.0, atol=1e-12)
+        np.testing.assert_allclose(torch_excess, expected, rtol=0.0, atol=1e-7)
+        self.assertGreater(float(np.square(cpu_excess).sum()), 0.0)
 
     def test_dual_imu_adds_exactly_six_channels(self):
         model, _ = self._model_and_profile(dual=True)
@@ -229,6 +244,13 @@ class ModularTorchEnvironmentTests(unittest.TestCase):
                 self.assertAlmostEqual(float(warp_reward[0]), cpu_reward, delta=3e-4)
                 self.assertAlmostEqual(warp_infos[0].get("distance_m", cpu_info["distance_m"]),
                                        cpu_info["distance_m"], delta=3e-4)
+                np.testing.assert_allclose(
+                    warp_env.last_step["motor_torque_nm"][0].detach().cpu().numpy(),
+                    cpu_info["motor_torque_nm"], rtol=0.0, atol=1e-7)
+                for name, value in cpu_info["reward_components"].items():
+                    self.assertAlmostEqual(
+                        float(warp_env.last_step["reward_components"][name][0]),
+                        float(value), delta=3e-4, msg=f"{name} component")
 
 
 if __name__ == "__main__":

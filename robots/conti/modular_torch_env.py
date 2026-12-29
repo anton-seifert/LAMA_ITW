@@ -54,6 +54,20 @@ def _floor_contact(model, data, floor_id: int) -> bool:
                for contact in data.contact)
 
 
+def bending_excess_radians(module_bend_deg, threshold_deg):
+    """Return per-module bend above threshold in radians for CPU or Torch arrays."""
+    try:
+        import torch
+    except ImportError:  # pragma: no cover - Torch is a project dependency
+        torch = None
+    if torch is not None and isinstance(module_bend_deg, torch.Tensor):
+        threshold = torch.as_tensor(threshold_deg, dtype=module_bend_deg.dtype,
+                                    device=module_bend_deg.device)
+        return torch.relu(torch.deg2rad(module_bend_deg) - torch.deg2rad(threshold))
+    return np.maximum(np.deg2rad(np.asarray(module_bend_deg, dtype=np.float64))
+                      - np.deg2rad(np.asarray(threshold_deg, dtype=np.float64)), 0.0)
+
+
 def _settled_pose(model, data, profile, torque, bank_config) -> tuple[MeasuredPose | None, str]:
     """Settle one constant-torque pose and enforce the 100-ms quiet window."""
     dt = float(model.opt.timestep)
@@ -106,9 +120,9 @@ def build_goal_bank(model, profile, config: dict, *, progress=None) -> GoalBank:
     """
     bank_config = config["goal_bank"]
     levels = np.asarray(bank_config["torque_levels_nm"], dtype=np.float64)
-    operating_limit = float(profile.operating_limit_nm)
-    if np.any(levels > operating_limit):
-        raise ValueError("goal-bank torque levels exceed the profile operating limit.")
+    action_limit = float(config["action_limit_nm"])
+    if np.any(levels > action_limit):
+        raise ValueError("goal-bank torque levels exceed action_limit_nm.")
     if len(levels) != len(np.unique(levels)):
         raise ValueError("goal-bank torque levels must be unique.")
     cell_size = float(bank_config["cell_size_m"])
@@ -293,6 +307,9 @@ class ModularTorchEnv(gym.Env):
         self.max_steps = int(config["max_episode_steps"])
         self.goal_radius_m = float(config["goal_radius_m"])
         self.hold_steps_required = int(config["hold_steps"])
+        self.action_limit_nm = float(config["action_limit_nm"])
+        if self.action_limit_nm > float(profile.operating_limit_nm):
+            raise ValueError("action_limit_nm exceeds the profile operating limit.")
         self.floor_id = model.geom("floor").id
         self.tcp_id = model.site("tcp").id
         self._split_poses = getattr(bank, split)
@@ -400,7 +417,7 @@ class ModularTorchEnv(gym.Env):
         if action.shape != (self.model.nu,) or not np.isfinite(action).all():
             raise ValueError("Action must be four finite values in [-1, 1].")
         action = np.clip(action, -1.0, 1.0)
-        torque = (action.astype(np.float64) + 1.0) * (0.5 * float(self.profile.operating_limit_nm))
+        torque = (action.astype(np.float64) + 1.0) * (0.5 * self.action_limit_nm)
         torque = np.clip(torque, self.model.actuator_ctrlrange[:, 0],
                          self.model.actuator_ctrlrange[:, 1])
         self._steps += 1
@@ -418,7 +435,7 @@ class ModularTorchEnv(gym.Env):
         success = self._hold_steps >= self.hold_steps_required and not floor_crash
         timeout = self._steps >= self.max_steps
         angles_deg = np.asarray(experimental_profile.snapshot(self.model, self.data, self.profile)["module_bend_deg"], dtype=float)
-        excess = np.maximum(np.deg2rad(angles_deg) - math.radians(self.profile.bend_reward_threshold_deg), 0.0)
+        excess = bending_excess_radians(angles_deg, self.profile.bend_reward_threshold_deg)
         weights = self.config["reward"]
         action_delta = torque - self._last_torque
         components = {
@@ -546,7 +563,9 @@ class WarpTorchVectorEnv:
         self.max_steps = int(config["max_episode_steps"])
         self.hold_steps_required = int(config["hold_steps"])
         self.goal_radius_m = float(config["goal_radius_m"])
-        self.operating_limit_nm = float(profile.operating_limit_nm)
+        self.action_limit_nm = float(config["action_limit_nm"])
+        if self.action_limit_nm > float(profile.operating_limit_nm):
+            raise ValueError("action_limit_nm exceeds the profile operating limit.")
         self.tcp_id = model.site("tcp").id
         self.floor_id = model.geom("floor").id
         self._split_poses = getattr(bank, split)
@@ -693,7 +712,7 @@ class WarpTorchVectorEnv:
         if not bool(torch.isfinite(actions).all().item()):
             raise ValueError("Warp vector actions must be finite.")
         actions = actions.clamp(-1.0, 1.0).contiguous()
-        torque = (actions + 1.0) * (0.5 * self.operating_limit_nm)
+        torque = (actions + 1.0) * (0.5 * self.action_limit_nm)
         ctrlrange = torch.as_tensor(np.asarray(self.model.actuator_ctrlrange, dtype=np.float32),
                                     device=self.device)
         torque = torch.maximum(torch.minimum(torque, ctrlrange[:, 1]), ctrlrange[:, 0]).contiguous()
@@ -728,7 +747,7 @@ class WarpTorchVectorEnv:
             bend_threshold = torch.full((bend_deg.shape[1],),
                                         float(self.profile.bend_reward_threshold_deg),
                                         dtype=torch.float32, device=self.device)
-        excess = torch.relu(bend_deg - bend_threshold)
+        excess = bending_excess_radians(bend_deg, bend_threshold)
         reward_config = self.config["reward"]
         progress = self._previous_distance - distance
         action_delta = torque - last_torque
@@ -746,6 +765,14 @@ class WarpTorchVectorEnv:
         self._episode_return += reward
         self._previous_distance = distance
         self._last_torque = torque
+        self.last_step = {
+            "distance_m": distance,
+            "tcp_m": tcp,
+            "target_m": target,
+            "module_bend_deg": bend_deg,
+            "motor_torque_nm": torque,
+            "reward_components": components,
+        }
         terminal_observations = self._observe()
 
         infos = [{} for _ in range(self.num_envs)]

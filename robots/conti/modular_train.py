@@ -283,7 +283,7 @@ def _manifest(run_dir: Path, relative_files: list[str], run_id: str, profile_id:
 
 def _save_manifests(run_dir: Path, config: dict, *, final: bool) -> None:
     checkpoint_files = ["checkpoint/policy.npz", "checkpoint/robot.xml",
-                        "checkpoint/resolved_config.json"]
+                        "checkpoint/latest_policy.npz", "checkpoint/resolved_config.json"]
     checkpoint_manifest = _manifest(run_dir, checkpoint_files,
                                     config["run_id"], config["profile_id"])
     _write_json(run_dir / "checkpoint" / "manifest.json", {
@@ -293,14 +293,16 @@ def _save_manifests(run_dir: Path, config: dict, *, final: bool) -> None:
         "files": {name.removeprefix("checkpoint/"): digest
                   for name, digest in checkpoint_manifest["files"].items()},
     })
-    if final:
-        relative = [
-            "checkpoint/policy.npz", "checkpoint/robot.xml", "checkpoint/resolved_config.json",
-            "results/goal_bank.npz", "results/evaluations.npz", "results/replay.npz",
-            "results/final_eval.json", "tracking/metrics.csv", "tracking/run.jsonl",
-        ]
-        _write_json(run_dir / "run_manifest.json",
-                    _manifest(run_dir, relative, config["run_id"], config["profile_id"]))
+    relative = [
+        "checkpoint/policy.npz", "checkpoint/latest_policy.npz",
+        "checkpoint/robot.xml", "checkpoint/resolved_config.json",
+        "results/goal_bank.npz", "results/evaluations.npz", "results/replay.npz",
+        "results/final_eval.json", "tracking/metrics.csv", "tracking/run.jsonl",
+    ]
+    run_manifest = _manifest(run_dir, relative, config["run_id"], config["profile_id"])
+    run_manifest["complete"] = bool(final)
+    run_manifest["state"] = "complete" if final else "running"
+    _write_json(run_dir / "run_manifest.json", run_manifest)
 
 
 def _profile_model(config: dict):
@@ -312,6 +314,8 @@ def _profile_model(config: dict):
         raise ValueError("control_timestep_s must be a positive integer multiple of profile timestep_s.")
     if model.nu != 4:
         raise ValueError(f"The four-module profile requires nu=4, got {model.nu}.")
+    if float(config["action_limit_nm"]) > float(profile.operating_limit_nm):
+        raise ValueError("action_limit_nm exceeds the profile operating limit.")
     return model, data, profile, profile_path, boundary
 
 
@@ -700,6 +704,7 @@ def _load_reusable_bank(path: Path, config: dict, model) -> object:
         for pose in split:
             if (pose.qpos.shape != (model.nq,) or pose.qvel.shape != (model.nv,)
                     or pose.ctrl.shape != (model.nu,) or pose.tcp_m.shape != (3,)
+                    or np.any(pose.ctrl < 0.0) or np.any(pose.ctrl > float(config["action_limit_nm"]))
                     or not all(np.isfinite(value).all()
                                for value in (pose.qpos, pose.qvel, pose.ctrl, pose.tcp_m))):
                 raise ValueError("Reusable goal bank contains an invalid measured pose.")
@@ -722,13 +727,14 @@ def _prepare_run(config: dict, run_dir: Path, checkpoint: Path, results: Path,
         "frame_skip": int(round(config["control_timestep_s"] / model.opt.timestep)),
         "integrator": "implicitfast",
         "operating_limit_nm": float(profile.operating_limit_nm),
+        "policy_action_limit_nm": float(config["action_limit_nm"]),
         "actuator_force_ceiling_nm": float(profile.max_motor_torque_nm),
         "observation_size": int(21 + (6 if config["observation"]["dual_imu"] else 0)),
     }
     config["action_contract"] = {
         "policy_range": [-1.0, 1.0],
-        "motor_torque_range_nm": [0.0, float(profile.operating_limit_nm)],
-        "mapping": "linear; action -1 maps to 0 N m and +1 to operating_limit_nm",
+        "motor_torque_range_nm": [0.0, float(config["action_limit_nm"])],
+        "mapping": "linear; action -1 maps to 0 N m and +1 to action_limit_nm",
         "transmission": "pulling only, 10-mm pulley, actuator gear=-100",
         "actuator_force_ceiling_nm": float(profile.max_motor_torque_nm),
     }
@@ -876,6 +882,11 @@ def train(config: dict, *, bank_only: bool = False,
     update_index = 0
     started = time.perf_counter()
     next_eval = min(int(config["ppo"]["eval_freq"]), int(config["total_timesteps"]))
+    _save_policy(checkpoint_dir / "latest_policy.npz", model, normalizer,
+                 config, observation_size)
+    _write_metrics_csv(tracking_path, rows)
+    jsonl_path.write_text("", encoding="utf-8")
+    _save_manifests(run_dir, config, final=False)
     while transitions < int(config["total_timesteps"]):
         remaining_steps = (int(config["total_timesteps"]) - transitions) // int(config["num_envs"])
         rollout_steps = min(int(config["ppo"]["n_steps"]), remaining_steps)
@@ -907,10 +918,12 @@ def train(config: dict, *, bank_only: bool = False,
         }
         record = {"kind": "update", **row}
         validation = None
+        _save_policy(checkpoint_dir / "latest_policy.npz", model, normalizer,
+                     config, observation_size)
         if transitions >= next_eval or transitions >= int(config["total_timesteps"]):
             validation_result, _ = _evaluate(
                 model, normalizer, physics_model, profile, config, bank,
-                "validation", device, seed=int(config["seed"]) + 40000 + update_index)
+                "validation", device, seed=int(config["seed"]) + 40000)
             validation = validation_result["metrics"]
             row.update(
                 validation_success_rate=validation["success_rate"],
@@ -922,8 +935,6 @@ def train(config: dict, *, bank_only: bool = False,
             record["validation"] = validation
             validation_history.append({"transitions": transitions, **validation})
             key = (validation["success_rate"], -validation["mean_end_distance_m"])
-            _save_policy(checkpoint_dir / "latest_policy.npz", model, normalizer,
-                         config, observation_size)
             if best_key is None or key > best_key:
                 best_key = key
                 best_state = {name: tensor.detach().cpu().clone()
@@ -931,7 +942,6 @@ def train(config: dict, *, bank_only: bool = False,
                 best_normalizer = normalizer.state()
                 _save_policy(checkpoint_dir / "policy.npz", model, normalizer,
                              config, observation_size)
-                _save_manifests(run_dir, config, final=False)
             while next_eval <= transitions:
                 next_eval += int(config["ppo"]["eval_freq"])
         rows.append(row)
@@ -945,11 +955,12 @@ def train(config: dict, *, bank_only: bool = False,
         _write_metrics_csv(tracking_path, rows)
         jsonl_path.write_text("".join(json.dumps(item, allow_nan=False, sort_keys=True) + "\n"
                                                  for item in jsonl_records), encoding="utf-8")
+        _save_manifests(run_dir, config, final=False)
 
     if best_state is None:
         validation_result, _ = _evaluate(
             model, normalizer, physics_model, profile, config, bank,
-            "validation", device, seed=int(config["seed"]) + 49999)
+            "validation", device, seed=int(config["seed"]) + 40000)
         best_state = {name: tensor.detach().cpu().clone() for name, tensor in model.state_dict().items()}
         best_normalizer = normalizer.state()
         _save_policy(checkpoint_dir / "policy.npz", model, normalizer, config, observation_size)
