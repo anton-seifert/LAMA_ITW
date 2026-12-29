@@ -2,6 +2,8 @@
 
 Robotics with reinforcement learning in MuJoCo: 2DOF, 3DOF, and an experimental continuum robot.
 
+[Paralleles Arbeiten](#paralleles-arbeiten) · [Regeln für Agenten](AGENTS.md) · [Conti-Übergabe](docs/conti-aktuell.md)
+
 ## Schneller Einstieg
 
 Im Repo-Root ausführen. Frischer Checkout:
@@ -217,5 +219,99 @@ https://github.com/user-attachments/assets/b82c641a-1b1a-471a-a547-05567a681654
 ## Continuums:
 https://github.com/user-attachments/assets/5c74fa2f-3a0a-4862-86f0-3aa226b92965
 
+## Paralleles Arbeiten
 
+Der Hauptordner bleibt auf `main`. Pro aktivem Issue gibt es einen Chat, einen
+Branch und einen dauerhaften Worktree. Git speichert Commits, während offene
+Änderungen, ignorierte Konfigurationen und Messdaten im jeweiligen Verzeichnis
+liegen. Ein temporäres Verzeichnis kann beim Neustart verschwinden.
 
+### Vor dem Start
+
+Im Hauptordner die vorhandene Arbeit und die Basis prüfen. Für die Übersicht
+reichen Git und Python 3.11+ unter Linux. Sie läuft offline ohne Installation.
+Solange das Skript nur im Worktree für [#29](https://github.com/anton-seifert/LAMA_ITW/issues/29)
+liegt, dessen Pfad verwenden. Alle Checkouts desselben Git-Repos teilen die Daten.
+
+```bash
+git status -sb
+git worktree list
+git branch -a
+root="$(git rev-parse --show-toplevel)"
+board="$root/tools/worktrees.py"
+if [ ! -f "$board" ]; then
+    board="$root/../LAMA_ITW-worktrees/issue-29-worktrees/tools/worktrees.py"
+fi
+python3 "$board"
+```
+
+Die Übersicht unterscheidet offene Änderungen einschließlich untracked Dateien,
+geplante Dateien und Änderungen seit dem gemeinsamen Vorfahren mit dem lokalen
+`main` (ersatzweise `origin/main`). Gemeinsame Pfade verdienen eine Prüfung.
+Die Übersicht kennt weder laufende Prozesse noch die Identität anderer Chats.
+Sie zeigt nur explizite Anmeldungen. Ohne Unterbefehl liest sie ausschließlich.
+Für eine private HTML-Momentaufnahme im Browser optional ausführen.
+
+```bash
+(umask 077 && python3 "$board" --html > "$HOME/lama-worktrees.html")
+```
+
+### Issue übernehmen
+
+Bestehende Checkouts wiederverwenden. Nur bei neuem Issue und freiem Branch
+nach Freigabe einen Worktree anlegen. Das Beispiel verwendet ein fiktives
+Issue #123 und eine bereits geprüfte lokale Basis.
+
+```bash
+git worktree add -b codex/issue-123-viewer ../LAMA_ITW-worktrees/issue-123-viewer main
+cd ../LAMA_ITW-worktrees/issue-123-viewer
+python3 "$board" claim 123 --owner chat-123-a --task "Viewer prüfen" --files robots/conti/view.py
+```
+
+Existiert der Branch bereits lokal, entfällt `-b`. Dann den vorhandenen Branch
+statt `main` angeben. Bei einem reinen Remote-Branch zuerst die passende
+Tracking-Zuordnung prüfen. Für Python pro Checkout eine eigene Umgebung gemäß
+[Schnelleinstieg](#schneller-einstieg) nutzen. Ein gemeinsames Editable-Install
+kann sonst Befehle aus einem anderen Verzeichnis laden.
+
+Die Anmeldung reserviert Issue und Checkout innerhalb dieses Boards. Sie
+verhindert keine direkten Git- oder Dateizugriffe. Der Owner ist eine eindeutige
+Bezeichnung pro Chat. Unteraufgaben im gleichen Issue über diesen Chat
+koordinieren. Geplante Dateien einzeln relativ zur Repo-Wurzel angeben.
+Bei Überschneidungen zuerst Zuständigkeiten klären. Vorhandene parallele
+Features getrennt lassen und gemeinsame Dateien beim späteren Merge prüfen.
+
+### Weitere Klone
+
+Verknüpfte Worktrees erscheinen automatisch. Für einen **separaten** lokalen
+Klon auf einem Issue-Branch einmalig dessen Wurzel registrieren. Die folgenden
+Beispiele verwenden dasselbe `board` wie oben.
+
+```bash
+python3 "$board" register 456 --path "$HOME/Coding/LAMA_ITW-simulation"
+python3 "$board"
+```
+
+Alle Chats verwenden den absoluten Skriptpfad des koordinierenden Repos.
+Aus einem separaten Klon für `claim` und `release` ebenfalls diesen Pfad nutzen.
+Die Zuordnung liegt in `lama-worktrees.json` im gemeinsamen Git-Verzeichnis
+des koordinierenden Repos. Sie bleibt lokal. Nach einem Umzug die alte
+Anmeldung prüfen, ggf. mit `release --owner NAME --path ALTER_PFAD` freigeben,
+mit `unregister --path ALTER_PFAD` aus der Übersicht nehmen und neu registrieren.
+Dabei bleiben Dateien und Git-Branches erhalten.
+
+### Worktree abschließen
+
+1. Im Issue-Checkout `git status -sbuall`, `git diff`, `git diff --cached` und
+   `git status --ignored --short` prüfen. Lokale Logs, Modelle, Checkpoints,
+   Config und Messungen separat sichern. Auch ein sauberer Checkout kann
+   unwiederbringliche ignorierte Daten enthalten.
+2. Tests und Übergabe festhalten. Mit `git log --oneline main..HEAD` die
+   noch separaten Commits prüfen. Bei einem Squash-Merge den tatsächlichen
+   Inhalt vergleichen. Mit `python3 "$board" release --owner chat-123-a`
+   die eigene Anmeldung nach der Arbeit freigeben.
+3. Erst nach Freigabe aus dem Hauptordner einen gesicherten, inaktiven
+   Worktree gezielt mit `git worktree remove PFAD` entfernen. Bei fehlenden
+   Pfaden zuerst `git worktree prune --dry-run --verbose` prüfen. Verschobene
+   oder ausgehängte Verzeichnisse vor einer Bereinigung wieder zuordnen.
+   Über Branches und Remote-Veröffentlichungen getrennt entscheiden.
