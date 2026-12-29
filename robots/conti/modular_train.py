@@ -28,7 +28,7 @@ import torch
 from torch import nn
 from torch.distributions import Normal
 
-from robots.conti import experimental_profile
+from robots.conti import modular_profile
 from robots.conti.modular_torch_config import load_config, resolve_profile_path, validate_config
 from robots.conti.modular_torch_env import (
     ModularTorchEnv,
@@ -308,12 +308,12 @@ def _save_manifests(run_dir: Path, config: dict, *, final: bool) -> None:
 def _profile_model(config: dict):
     profile_path = resolve_profile_path(config)
     boundary = int(config["observation"]["imu_boundary"]) if config["observation"]["dual_imu"] else None
-    model, data, profile = experimental_profile.make_model(profile_path, imu_boundary=boundary)
+    model, data, profile = modular_profile.make_model(profile_path, imu_boundary=boundary)
     ratio = float(config["control_timestep_s"]) / float(model.opt.timestep)
     if ratio < 1 or not np.isclose(ratio, round(ratio), rtol=0.0, atol=1e-10):
         raise ValueError("control_timestep_s must be a positive integer multiple of profile timestep_s.")
     if model.nu != 4:
-        raise ValueError(f"The four-module profile requires nu=4, got {model.nu}.")
+        raise ValueError(f"The modular profile requires nu=4, got {model.nu}.")
     if float(config["action_limit_nm"]) > float(profile.operating_limit_nm):
         raise ValueError("action_limit_nm exceeds the profile operating limit.")
     return model, data, profile, profile_path, boundary
@@ -714,7 +714,7 @@ def _load_reusable_bank(path: Path, config: dict, model) -> object:
 def _prepare_run(config: dict, run_dir: Path, checkpoint: Path, results: Path,
                  reuse_goal_bank_path: Path | None = None):
     model, data, profile, profile_path, boundary = _profile_model(config)
-    xml_text = experimental_profile.generate_profile_xml(profile, imu_boundary=boundary)
+    xml_text = modular_profile.generate_profile_xml(profile)
     (checkpoint / "robot.xml").write_text(xml_text, encoding="utf-8")
     config["profile_id"] = profile.profile_id
     config["resolved_profile_path"] = str(profile_path)
@@ -1039,9 +1039,7 @@ def evaluate_checkpoint(path: Path, *, device_override: str | None = None) -> Pa
     device = torch.device(config["device"])
     model, _, profile, _profile_path, _boundary = _profile_model(config)
     saved_xml = checkpoint_dir / "robot.xml"
-    generated_xml = experimental_profile.generate_profile_xml(
-        profile, imu_boundary=int(config["observation"]["imu_boundary"])
-        if config["observation"]["dual_imu"] else None)
+    generated_xml = modular_profile.generate_profile_xml(profile)
     if hashlib.sha256(generated_xml.encode()).hexdigest() != _sha256(saved_xml):
         raise ValueError("Generated profile XML does not match checkpoint robot.xml.")
     bank = load_goal_bank(run_dir / "results" / "goal_bank.npz")

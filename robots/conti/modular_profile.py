@@ -311,10 +311,16 @@ def generate_profile_xml(profile: ModularProfile | None = None) -> str:
         "name": "experimental_profile_json",
         "data": json.dumps(profile_values, sort_keys=True, separators=(",", ":")),
     })
+    runtime_api = (
+        "robots.conti.experimental_profile.step"
+        if (profile.profile_id == "four_module_glass_trial" and n == 4
+            and not profile.modules and not profile.segments)
+        else "robots.conti.modular_profile.step"
+    )
     ET.SubElement(custom, "text", {
         "name": "experimental_runtime",
         "data": ("Nonlinear axial and degressive bending corrections are applied by "
-                 "robots.conti.experimental_profile.step; direct mj_step omits them."),
+                 f"{runtime_api}; direct mj_step omits them."),
     })
     ET.indent(root, space="  ")
     return ET.tostring(root, encoding="unicode") + "\n"
@@ -440,6 +446,36 @@ def module_extension_m(data: mujoco.MjData, model: mujoco.MjModel,
         _bind_coordinates(model, profile)
     return [sum(float(data.qpos[q] - model.qpos0[q]) for q, _ in slides)
             for slides in profile._slide_coordinates]
+
+
+def snapshot(model: mujoco.MjModel, data: mujoco.MjData,
+             profile: ModularProfile) -> dict:
+    """Return per-module geometry and bend diagnostics for any profile size."""
+    if not profile._boundary_sites:
+        _bind_coordinates(model, profile)
+    boundaries = [data.site_xpos[site].copy() for site in profile._boundary_sites]
+    angles = []
+    for index in range(profile.module_count):
+        z0 = data.site_xmat[profile._boundary_sites[index]].reshape(3, 3)[:, 2]
+        z1 = data.site_xmat[profile._boundary_sites[index + 1]].reshape(3, 3)[:, 2]
+        cosine = float(np.clip(np.dot(z0, z1), -1.0, 1.0))
+        angles.append(math.degrees(math.acos(cosine)))
+    thresholds = np.asarray(profile.module_values("bend_reward_threshold_deg"), dtype=np.float64)
+    weights = np.asarray(profile.module_values("bend_reward_weight"), dtype=np.float64)
+    excess = np.maximum(np.deg2rad(np.asarray(angles)) - np.deg2rad(thresholds), 0.0)
+    extensions = module_extension_m(data, model, profile)
+    return {
+        "t_s": float(data.time),
+        "base_xyz_mm": (boundaries[0] * 1000).tolist(),
+        "tip_xyz_mm": (boundaries[-1] * 1000).tolist(),
+        "boundary_xz_mm": [[float(point[0] * 1000), float(point[2] * 1000)]
+                           for point in boundaries],
+        "module_extension_mm": [float(value * 1000) for value in extensions],
+        "module_bend_deg": [float(value) for value in angles],
+        "reward_exceeded": [bool(value > threshold)
+                            for value, threshold in zip(angles, thresholds, strict=True)],
+        "bend_reward_penalty": -float(np.dot(weights, np.square(excess))),
+    }
 
 
 def run_policy_free(duration_s: float, *, profile_path: str | Path | None = None,

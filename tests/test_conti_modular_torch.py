@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import importlib.util
+import json
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -11,8 +12,8 @@ from unittest.mock import patch
 import mujoco
 import numpy as np
 
-from robots.conti import experimental_profile
-from robots.conti.modular_torch_config import load_config, resolve_profile_path
+from robots.conti import modular_profile
+from robots.conti.modular_torch_config import load_config, resolve_profile_path, validate_config
 from robots.conti.modular_torch_env import (
     GoalBank,
     MeasuredPose,
@@ -34,9 +35,28 @@ class ModularTorchEnvironmentTests(unittest.TestCase):
         cls.profile_path = resolve_profile_path(cls.config)
 
     def _model_and_profile(self, dual=False):
-        model, _, profile = experimental_profile.make_model(
+        model, _, profile = modular_profile.make_model(
             self.profile_path, imu_boundary=2 if dual else None)
         return model, profile
+
+    def _write_five_module_profile(self, folder: Path) -> Path:
+        payload = json.loads(self.profile_path.read_text(encoding="utf-8"))
+        payload["profile_id"] = "five_module_train_path_test"
+        payload["module_count"] = 5
+        payload["segments"] = [
+            {"id": "proximal", "modules": [
+                {"elements_per_module": 2, "module_length_m": 0.08},
+                {"elements_per_module": 1, "module_length_m": 0.09},
+            ]},
+            {"id": "distal", "modules": [
+                {"elements_per_module": 3, "module_length_m": 0.12},
+                {"elements_per_module": 2},
+                {"elements_per_module": 1},
+            ]},
+        ]
+        path = folder / "five_module_train_path.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
 
     def _small_bank(self, model):
         qpos = np.zeros(model.nq, dtype=np.float64)
@@ -135,6 +155,54 @@ class ModularTorchEnvironmentTests(unittest.TestCase):
         layout = ObservationLayout(model, dual_imu=True)
         self.assertEqual(len(layout.sensor_indices), 12)
         self.assertEqual(layout.size, 27)
+
+    def test_trainer_model_loader_supports_five_module_segments_and_boundary_four(self):
+        from robots.conti.modular_train import _profile_model
+
+        with tempfile.TemporaryDirectory() as directory:
+            config = load_config()
+            config["profile_path"] = str(self._write_five_module_profile(Path(directory)))
+            config["observation"]["dual_imu"] = True
+            config["observation"]["imu_boundary"] = 4
+            validate_config(config)
+            model, _data, profile, _path, boundary = _profile_model(config)
+            layout = ObservationLayout(model, dual_imu=True)
+
+            self.assertEqual(boundary, 4)
+            self.assertEqual(profile.module_count, 5)
+            self.assertEqual(profile.module_segment_ids,
+                             ("proximal", "proximal", "distal", "distal", "distal"))
+            self.assertEqual((model.nq, model.nv, model.nu, model.nsensordata),
+                             (27, 27, 4, 12))
+            self.assertEqual(layout.size, 27)
+
+            data = mujoco.MjData(model)
+            modular_profile.apply_profile_forces(model, data, profile)
+            mujoco.mj_forward(model, data)
+            pose = MeasuredPose(
+                np.asarray(data.qpos).copy(), np.asarray(data.qvel).copy(),
+                np.zeros(model.nu, dtype=np.float64),
+                np.asarray(data.site_xpos[model.site("tcp").id]).copy(), (0, 0, 0))
+            bank = GoalBank((pose,), (pose,), (pose,), 1, 1, 1, {}, 0.0)
+            config["goal_bank"]["minimum_goal_start_distance_m"] = 0.0
+            config["max_episode_steps"] = 2
+            config["hold_steps"] = 1
+            env = ModularTorchEnv(model, profile, config, bank, seed=7)
+            try:
+                observation, _info = env.reset(seed=7)
+                self.assertEqual(observation.shape, (27,))
+                next_observation, reward, terminated, truncated, _info = env.step(
+                    np.zeros(model.nu, dtype=np.float32))
+                self.assertTrue(np.isfinite(next_observation).all())
+                self.assertTrue(np.isfinite(reward))
+                self.assertFalse(terminated and truncated)
+            finally:
+                env.close()
+
+            config["observation"]["imu_boundary"] = 5
+            validate_config(config)
+            with self.assertRaisesRegex(ValueError, "internal module boundary"):
+                _profile_model(config)
 
     def test_vector_env_keeps_terminal_snapshot_before_auto_reset(self):
         model, profile = self._model_and_profile()

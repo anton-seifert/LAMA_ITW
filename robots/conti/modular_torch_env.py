@@ -16,7 +16,7 @@ import gymnasium as gym
 import mujoco
 import numpy as np
 
-from robots.conti import experimental_profile
+from robots.conti import modular_profile
 
 
 @dataclass(frozen=True)
@@ -83,8 +83,8 @@ def _settled_pose(model, data, profile, torque, bank_config) -> tuple[MeasuredPo
     velocity = np.empty(6, dtype=np.float64)
     quiet_since = None
     for step_index in range(timeout_steps):
-        experimental_profile.step(model, data, profile, control=torque)
-        experimental_profile.apply_profile_forces(model, data, profile)
+        modular_profile.step(model, data, profile, control=torque)
+        modular_profile.apply_profile_forces(model, data, profile)
         mujoco.mj_forward(model, data)
         if data.warning.number.any() or not np.isfinite(data.qpos).all() or not np.isfinite(data.qvel).all():
             return None, "warning_or_nonfinite"
@@ -371,7 +371,7 @@ class ModularTorchEnv(gym.Env):
         self.data.time = 0.0
         self.data.qfrc_applied[:] = 0.0
         self._move_target_marker()
-        experimental_profile.apply_profile_forces(self.model, self.data, self.profile)
+        modular_profile.apply_profile_forces(self.model, self.data, self.profile)
         mujoco.mj_forward(self.model, self.data)
         self._steps = 0
         self._hold_steps = 0
@@ -421,9 +421,9 @@ class ModularTorchEnv(gym.Env):
         torque = np.clip(torque, self.model.actuator_ctrlrange[:, 0],
                          self.model.actuator_ctrlrange[:, 1])
         self._steps += 1
-        experimental_profile.step(
+        modular_profile.step(
             self.model, self.data, self.profile, nstep=self.frame_skip, control=torque)
-        experimental_profile.apply_profile_forces(self.model, self.data, self.profile)
+        modular_profile.apply_profile_forces(self.model, self.data, self.profile)
         mujoco.mj_forward(self.model, self.data)
         if self.data.warning.number.any() or not np.isfinite(self.data.qpos).all() or not np.isfinite(self.data.qvel).all():
             raise FloatingPointError(f"MuJoCo warning or nonfinite state at control step {self._steps}.")
@@ -434,8 +434,11 @@ class ModularTorchEnv(gym.Env):
         self._hold_steps = self._hold_steps + 1 if reached else 0
         success = self._hold_steps >= self.hold_steps_required and not floor_crash
         timeout = self._steps >= self.max_steps
-        angles_deg = np.asarray(experimental_profile.snapshot(self.model, self.data, self.profile)["module_bend_deg"], dtype=float)
-        excess = bending_excess_radians(angles_deg, self.profile.bend_reward_threshold_deg)
+        angles_deg = np.asarray(
+            modular_profile.snapshot(self.model, self.data, self.profile)["module_bend_deg"],
+            dtype=float)
+        thresholds = self.profile.module_values("bend_reward_threshold_deg")
+        excess = bending_excess_radians(angles_deg, thresholds)
         weights = self.config["reward"]
         action_delta = torque - self._last_torque
         components = {

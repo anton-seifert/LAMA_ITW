@@ -97,8 +97,8 @@ def validate_config(config: dict) -> None:
         raise ValueError("observation.dual_imu must be true or false.")
     if observation["dual_imu"]:
         boundary = observation.get("imu_boundary")
-        if type(boundary) is not int or boundary not in (1, 2, 3):
-            raise ValueError("dual IMU requires imu_boundary 1, 2, or 3.")
+        if type(boundary) is not int or boundary < 1:
+            raise ValueError("dual IMU requires a positive integer imu_boundary.")
     sensor_dr = observation.get("sensor_dr")
     if not isinstance(sensor_dr, dict):
         raise ValueError("observation.sensor_dr must be a JSON object.")

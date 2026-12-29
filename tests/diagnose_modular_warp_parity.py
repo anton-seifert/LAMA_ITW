@@ -20,7 +20,7 @@ import mujoco
 import numpy as np
 import torch
 
-from robots.conti import experimental_profile
+from robots.conti import modular_profile
 from robots.conti.modular_torch_config import load_config, resolve_profile_path
 from robots.conti.modular_torch_env import load_goal_bank
 from robots.conti.warp_backend_contract import create_modular_backends
@@ -58,9 +58,9 @@ def main(argv=None) -> int:
     goal = goals[args.goal_index]
     torque = np.asarray(args.torque_nm, dtype=np.float32)
 
-    cpu_model, cpu_data, cpu_profile = experimental_profile.make_model(
+    cpu_model, cpu_data, cpu_profile = modular_profile.make_model(
         profile_path, imu_boundary=boundary)
-    xml_text = experimental_profile.generate_profile_xml(cpu_profile, imu_boundary=boundary)
+    xml_text = modular_profile.generate_profile_xml(cpu_profile)
     xml_sha256 = hashlib.sha256(xml_text.encode("utf-8")).hexdigest()
     warp_device = f"cuda:{torch.cuda.current_device()}" if args.device == "cuda" else "cpu"
     _cpu_backend, backend = create_modular_backends(
@@ -77,7 +77,7 @@ def main(argv=None) -> int:
     cpu_data.time = 0.0
     cpu_data.qfrc_applied[:] = 0.0
     cpu_data.qacc_warmstart[:] = 0.0
-    experimental_profile.apply_profile_forces(cpu_model, cpu_data, cpu_profile)
+    modular_profile.apply_profile_forces(cpu_model, cpu_data, cpu_profile)
     mujoco.mj_forward(cpu_model, cpu_data)
     mask = torch.ones(1, dtype=torch.bool, device=device)
     qpos = torch.as_tensor(start.qpos[None, :], dtype=torch.float32, device=device)
@@ -119,9 +119,9 @@ def main(argv=None) -> int:
     first_divergence = initial if initial["max_abs_sensordata"] > 1e-3 else None
     last = initial
     for step in range(1, args.physics_steps + 1):
-        experimental_profile.step(cpu_model, cpu_data, cpu_profile,
-                                  nstep=1, control=torque)
-        experimental_profile.apply_profile_forces(cpu_model, cpu_data, cpu_profile)
+        modular_profile.step(cpu_model, cpu_data, cpu_profile,
+                             nstep=1, control=torque)
+        modular_profile.apply_profile_forces(cpu_model, cpu_data, cpu_profile)
         mujoco.mj_forward(cpu_model, cpu_data)
         backend.step_policy_torch(controls)
         last = compare(step)
