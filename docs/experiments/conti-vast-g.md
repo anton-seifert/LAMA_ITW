@@ -70,7 +70,7 @@ Die Reports und Policy liegen ignoriert unter `logs/conti/vast-issue27/` und
 gehen bei einem Pull verloren. Der erste Host wurde nach einem lokal
 behobenen Bundle-Uploadfehler zerstört. Der Ersatzhost führte den Lauf aus,
 danach verifizierte die Vast-CLI null eigene Instanzen; der Guard-Timer ist
-aus. G-Gutschrift vor/nach den zwei kurzen Mietversuchen: `$3.947602` / 
+aus. G-Gutschrift vor/nach den zwei kurzen Mietversuchen: `$3.947602` /
 `$3.862969` (Differenz `$0.084632`). Mit der vorherigen ungefähren
 `$1.05` kumulierten Ausgabe sind es rund `$1.13`.
 

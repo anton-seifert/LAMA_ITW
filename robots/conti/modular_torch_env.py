@@ -844,4 +844,3 @@ class WarpTorchVectorEnv:
         """Gym-style five-value adapter; PPO uses ``step_torch`` for terminal tensors."""
         result = self.step_torch(actions)
         return result[:5]
-

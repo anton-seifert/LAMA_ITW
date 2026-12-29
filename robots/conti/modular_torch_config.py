@@ -144,4 +144,3 @@ def validate_config(config: dict) -> None:
         raise ValueError("PPO learning_rate must be positive and gamma must lie in (0, 1].")
     if not 0 <= float(ppo["gae_lambda"]) <= 1 or not 0 < float(ppo["clip_range"]) < 1:
         raise ValueError("PPO gae_lambda must lie in [0,1] and clip_range in (0,1).")
-
