@@ -1,47 +1,51 @@
 # Conti starten
 
-## Shortcuts
+## Top 10 Shortcuts
 
 In der aktiven Projektumgebung direkt eingeben. Im neuen Terminal genügt
 `source .venv/bin/activate` im Repo-Root.
 
-| Befehl | Funktion |
-| --- | --- |
-| `model` | Modell wählen und ohne Policy im MuJoCo-Viewer öffnen. `model -l` zeigt nur die Liste |
-| `model 1` | Parametrischer Versuchsarm wie bei `train --arm` |
-| `model robots/conti/arm_example.json` | Modell aus einer Arm-Parameterdatei öffnen |
-| `sweep` | V3.5-Workspace laden oder sieben Spuren auf dem 0,2-N·m-Modell messen |
-| `sweep --force` | V3.5-Rohmessungen vollständig neu aufnehmen |
-| `sweep --edge-mm 5` | Bestehende Rohmessungen ohne Neusimulation feiner rastern; ohne Raw-Cache zuerst messen |
-| `sweep --map` | Letzte interaktive Workspace-Karte öffnen |
-| `sweep --view` | Standardspur `slow_shared` im nativen MuJoCo-Viewer abspielen |
-| `sweep --view --trace slow_shared --speed 05` | Gespeicherte V3.5-Spur mit 0,5×-Tempo abspielen |
-| `sweep full45 05 --folder logs/conti/arm-v2` | Ältere V2-Aufnahme weiterhin im MuJoCo-Viewer abspielen |
-| `model 2` | Modell und Motorgrenzen aus der lokalen Config |
-| `model run` | Gespeichertes Modell des mit `rr` gewählten Runs |
-| `model datei.xml` | Eigene XML mit den darin gespeicherten Motorgrenzen öffnen |
-| `python -m robots.conti.settings --rewards` | Lokale Reward-Gewichte und zugehörige Replay-Namen anzeigen |
-| `rr` oder `RR` | Neuesten vollständigen Checkpoint auswählen und Pfad anzeigen |
-| `rr 20261224-224230-smoke` | Bestimmten Run per Zeitstempel wählen, hier ein Beispiel |
-| `speed 05` · `speed 1` | Standardtempo auf 0,5× oder 1× setzen. `speed` zeigt den aktuellen Wert |
-| `diagnostics` · `diagnostics 05` | Alle 20 Diagnosefälle in einem MuJoCo-Fenster |
-| `dia 12` · `dia 12 05` | Diagnosefall 12 mit Drehmomentkurven und aufklappbarem Menü **Rewards** |
-| `score` | 500 Abschlusstests ohne Viewer, mit lokalem Bericht |
-| `tests` · `tests 05` | Dieselben 500 Fälle im Viewer mit Bericht |
-| `train` | Training mit W&B, Validierung und anschließendem Abschlusstest |
-| `train --smoke` | Kurzer Pipeline-Check ohne W&B und Abschlusstest |
-| `python -m robots.conti.run --arm [JSON] --prepare-only` | Arbeitsraum und 20 Startposen erzeugen oder laden, ohne PPO oder W&B |
-| `python -m robots.conti.run --arm --workspace PATH --prepare-only` | Ein genaues Workspace-Artefakt laden und auf Modellkompatibilität prüfen |
-| `python -m robots.conti.run --arm --reuse [PATH] --prepare-only` | Workspace-Artefakt explizit übernehmen und Provenienz bewahren |
-| `python -m robots.conti.run --arm --resweep --prepare-only` | V3.5-Rohmessungen neu aufnehmen und Workspace-Artefakt speichern |
-| `train --arm` | Stable-Arm-Pfad mit separat gemessenen Trainings- und Validierungszielen |
-| `train --arm robots/conti/arm_example.json` | Stable-Arm-Pfad mit Parameterdatei und getrennten Zielen |
+| # | Befehl | Funktion |
+| --- | --- | --- |
+| 1 | `model` · `model 1` · `model run` | Modell ohne Policy im MuJoCo-Viewer öffnen |
+| 2 | `sweep` · `sweep --map` · `sweep --view` | Workspace laden, Karte öffnen oder gespeicherte Spur abspielen |
+| 3 | `rr` · `rr <timestamp>` | Vollständigen Checkpoint auswählen und Pfad anzeigen |
+| 4 | `score` · `tests` | Dieselben 500 Abschlusstests lokal oder im Viewer ausführen |
+| 5 | `train --smoke` | Stable-Baseline kurz offline prüfen |
+| 6 | `train --arm --smoke` | Parametrischen Arm kurz offline prüfen |
+| 7 | `conti-modular-train --smoke --device cpu` | Modularen PPO-Datenweg lokal prüfen; kein Qualitätslauf |
+| 8 | `conti-vast start-modular --host vast-profile --repo /srv/lama --device cpu --smoke` | Modularen CPU-Smoke auf einem vorbereiteten SSH-Host starten |
+| 9 | `conti-vast status …` · `reconnect …` · `fetch …` | Remote-Sitzung ansehen, verbinden und Run zurückholen |
+| 10 | `diagnostics` · `dia 12` | Alle Diagnosefälle oder eine Timeline für Fall 12 ansehen |
 
-**Modell auswählen** · Die ersten beiden Nummern bleiben fest. Danach folgen
-Runs mit Checkpoint (neueste zuerst) und generierte XMLs aus `assets/`.
-Nummern ab 3 können sich ändern. Die Auswahl verändert weder `rr` noch
-die Trainings-Config. Mit Enter ohne Eingabe abbrechen. Die bisherigen
+**Modell-Shortcuts** · `model` öffnet eine Auswahl. Die ersten beiden Nummern
+bleiben fest; danach folgen Checkpoint-Runs (neueste zuerst) und generierte XMLs
+aus `assets/`. Nummern ab 3 können sich ändern. Enter ohne Eingabe bricht ab.
+Die Auswahl verändert weder `rr` noch die Trainings-Config. Die bisherigen
 Befehle `conti-view`, `conti-view --arm` und `conti-view --run` bleiben gültig.
+
+| Befehl | Wirkung |
+| --- | --- |
+| `model -l` | Modellauswahl anzeigen, ohne den Viewer zu öffnen |
+| `model 1` | Parametrischen Versuchsarm wie bei `train --arm` öffnen |
+| `model 2` | Modell und Motorgrenzen aus der lokalen Config öffnen |
+| `model run` | Gespeichertes Modell des mit `rr` gewählten Runs öffnen |
+| `model robots/conti/arm_example.json` | Modell aus einer Arm-Parameterdatei öffnen |
+| `model datei.xml` | Eigene XML mit den darin gespeicherten Motorgrenzen öffnen |
+| `python -m robots.conti.settings --rewards` | Lokale Reward-Gewichte und Replay-Namen anzeigen |
+
+**Weitere Session-Shortcuts** · `rr`-Auswahl und Abspieltempo gelten für das
+aktuelle Terminal. `speed 05` setzt 0,5×, `speed 1` setzt 1×; `speed` zeigt
+den aktuellen Wert.
+
+| Befehl | Wirkung |
+| --- | --- |
+| `rr <timestamp>` | Bestimmten vollständigen Run auswählen und Pfad ausgeben |
+| `speed` | Aktuelles Abspieltempo anzeigen |
+| `speed 05` · `speed 1` | Abspieltempo für dieses Terminal auf 0,5× oder 1× setzen |
+| `diagnostics 05` | 20 Diagnosefälle mit 0,5×-Tempo im Viewer ansehen |
+| `dia 12 05` | Timeline für Fall 12 mit 0,5×-Tempo öffnen |
+| `score` · `tests 05` | 500 feste Abschlusstests ohne bzw. mit Viewer ausführen |
 
 **Zum Abgleichen mit dem echten Roboter** im MuJoCo-Viewer rechts unter
 **Control** die vier Sollmomente in N·m einstellen. Die Reihenfolge ist
@@ -69,6 +73,7 @@ Shortcuts automatisch installiert. In einer älteren aktiven Umgebung einmal
 einmal `wandb login`. Alle langen Befehle unten funktionieren weiterhin.
 
 [Startposen und Tests](#startposen-und-tests) · [Viewer und Timeline](#einen-run-ansehen) ·
+[Modularer PPO auf einem bestehenden SSH-Host](#modularer-ppo-auf-einem-bestehenden-ssh-host) ·
 [Tests im Viewer](#tests-im-viewer) · [Einzelfall](#einzelne-fälle-prüfen) · [Ergebnisse](#dateien-und-config) ·
 [Übergabe](../../docs/experiments/conti-uebergabe-2026-12-24.md)
 
@@ -113,6 +118,100 @@ Online legt der Runner vor `model.learn()` das Artifact `conti-robot` an
 und wartet auf die Bestätigung. Es enthält effektive XML, Modellparameter,
 Config und Manifest. Lokal liegen diese Dateien bereits vor dem Lernen im
 Checkpoint-Ordner.
+
+## Modularer PPO auf einem bestehenden SSH-Host
+
+`conti-vast start-modular` startet `robots.conti.modular_train` in einer
+abgetrennten `tmux`-Sitzung über einen bereits eingerichteten SSH-Host. Es
+erzeugt keine Instanz und kopiert keinen Checkout. Auf dem Host müssen der
+passende Branch, `tmux`, der Projekt-Checkout und dessen `.venv` mit den
+Projekt-Abhängigkeiten bereits vorhanden sein. Für den aktuell unterstützten
+CPU-Pfad genügt CPU-PyTorch; CUDA-fähiges PyTorch ist erst nötig, nachdem der
+MuJoCo-Warp-Adapter eingebaut und geprüft wurde. `--host` ist ein SSH-Config-Alias;
+Zugangsdaten bleiben in SSH-Konfiguration und Agent.
+
+Der kurze CPU-Smoke verwendet die reduzierte Smoke-Config. Er prüft die
+Pipeline, nicht die Policyqualität. CUDA-Ausführung ist im aktuellen Runner
+noch gesperrt: MuJoCo läuft derzeit Schritt für Schritt auf der CPU. Erst nach
+Einbau und Review des batched MuJoCo-Warp-Adapters wird der CUDA-Pfad
+freigeschaltet.
+
+```bash
+conti-vast start-modular \
+  --host vast-profile --repo /srv/lama \
+  --session conti-cpu-smoke --device cpu --smoke
+
+conti-vast status --host vast-profile --session conti-cpu-smoke
+conti-vast reconnect --host vast-profile --session conti-cpu-smoke
+```
+
+Für ein vollständiges Training beträgt das Standardbudget 10.000.000
+Transitions. `--device cpu` ist aktuell verfügbar. W&B wird nicht verwendet.
+Metriken und Laufereignisse bleiben lokal unter `tracking/`.
+
+```bash
+conti-vast start-modular \
+  --host vast-profile --repo /srv/lama \
+  --session conti-cpu-full --device cpu --total-timesteps 10000000
+```
+
+Nach Freigabe des Warp-Adapters startet derselbe Befehl mit
+`--device cuda`; bis dahin weist `start-modular --device cuda` die Anfrage vor
+der SSH-Verbindung zurück.
+
+```bash
+# Erst nach Einbau und Review des MuJoCo-Warp-Adapters
+conti-vast start-modular \
+  --host vast-profile --repo /srv/lama \
+  --session conti-gpu-smoke --device cuda --smoke
+```
+
+Optional ersetzt `--config PATH` die versionierte
+`robots/conti/modular_torch_config.json`. Die Ausgabe nennt eine Run-ID wie
+`20261229-120000-modular-torch` und den Remote-Pfad. `status` zeigt den
+`tmux`-Zustand und die letzten 40 Zeilen. `reconnect` hängt das aktuelle
+Terminal an dieselbe Sitzung.
+
+**Vollständigen Run zurückholen.** `fetch` erkennt die modulare Run-ID und
+überträgt `checkpoint/`, `results/`, `tracking/` und `run_manifest.json`. Vor
+der lokalen Veröffentlichung prüft es die SHA-256-Werte aller im Manifest
+gelisteten Dateien. Dazu gehören die Policy, XML, aufgelöste Config, der
+gemessene Goal-Bank, Evaluations- und Replaydaten sowie CSV/JSONL-Tracking.
+Das vollständige Run-Bundle ist für die feste Zielmenge nötig.
+
+```bash
+conti-vast fetch --host vast-profile \
+  --remote-run /srv/lama/logs/conti/20261229-120000-modular-torch
+```
+
+Den zurückgeholten Policy-Checkpoint lokal mit der gespeicherten Test-Bank
+prüfen:
+
+```bash
+read -rp 'Lokalen Fetch-Ordner eingeben: ' FETCHED
+python -m robots.conti.modular_train --eval-only "$FETCHED/checkpoint/policy.npz" --device cpu
+```
+
+**Zerstörungstimer.** Direkt nach dem Erstellen der Instanz die von Vast
+zurückgegebene numerische ID einsetzen. Der lokale Timer wird mit
+`systemd --user` und `Persistent=true` eingerichtet. Er prüft, dass der Timer
+aktiv ist, und zerstört genau diese ID spätestens nach 5 h 40 min. Die
+Rechnung hält $1 für Transfer und eine zusätzliche Abrechnungsstunde zurück,
+bei maximal $0,60 pro Stunde einschließlich Speicher und $5 Gesamtbudget.
+Bei einem vorübergehenden API-Fehler versucht der Dienst die Zerstörung alle
+60 s erneut.
+
+```bash
+conti-vast arm-destroy --instance-id 12345678
+systemctl --user status conti-vast-destroy-12345678.timer
+```
+
+Der Befehl verlangt bereits aktivierten User-Linger; er ändert diese
+Einstellung nicht. Der Timer läuft unabhängig vom Terminal und bleibt über
+Neustarts vorgemerkt. Ein ausgeschalteter oder offline bleibender lokaler
+Rechner kann die Zerstörung dennoch verzögern; der Timer garantiert während
+eines Ausfalls keine harte Kostenobergrenze.
+Vast-API-Key und SSH-Zugangsdaten werden nicht in den Checkout kopiert.
 
 ## Startposen und Tests
 
@@ -460,6 +559,24 @@ V3.4 Random-Bursts mit Seeds 20261231–20261233. Standardprofil ist der
 fünfmodulige Arm mit 0,2 N·m je Motor. Die Messung läuft standardmäßig mit
 einem separaten MuJoCo-Worker bei nice +15, BLAS=1 und RAM-Wartegrenze 1,5 GB.
 Zwanzig passende Startposen werden geladen oder separat gemessen.
+
+**Nützliche Sweep-Optionen**
+
+| Befehl | Wirkung |
+| --- | --- |
+| `sweep` | Passenden Workspace auflösen; mit gültigem Raw-Cache ohne Neumessung |
+| `sweep --reuse` · `sweep --reuse PATH` | Letzten passenden Workspace oder genau den angegebenen übernehmen |
+| `sweep --workspace PATH` | Genau dieses passende Workspace-Artefakt verlangen |
+| `sweep --edge-mm 5` | Raw-Cache mit 5-mm-Raster neu auswerten, ohne MuJoCo neu zu starten |
+| `sweep --force` | Sieben Rohspuren trotz passendem Cache neu aufnehmen |
+| `sweep --workers 4` | Vier getrennte Worker für Rohmessungen und fehlende Startposen verwenden |
+| `sweep --map --folder PATH` | Karte für einen bestimmten Workspace-/Spurordner öffnen |
+| `sweep --view --trace slow_shared --speed 05 --folder PATH` | Gespeicherte Spur mit 0,5×-Tempo abspielen |
+
+`--reuse` und `--workspace` sind alternative Auswahlwege. `--edge-mm` ohne
+passenden Raw-Cache startet zuerst die nötige Messung. `--force` ersetzt den
+Raw-Cache-Verweis erst nach Abschluss aller sieben Spuren. Legacy-Replays wie
+`sweep full45 05 --folder logs/conti/arm-v2` bleiben verfügbar.
 
 Der versionierte Raw-Cache unter `logs/conti/workspaces/raw-v3.5/` wird anhand
 des effektiven XML-Hashes geprüft. `sweep --force` nimmt alle sieben Spuren
