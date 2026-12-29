@@ -1,11 +1,11 @@
 # Issue #27 · H: Modulares Conti-Backend und CUDA Graph
 
-**Stand 29.12.2026 ·** Branch `codex/conti-vast-ai` bei `9357f90`. Die hier
-beschriebenen H-Graphmessungen stammen aus einem geprüften Bundle von
-`d659a9f`; der aktuelle Branch generalisiert den modularen Trainer weiter.
-H ist ein optionaler Viermodulpfad. Er ersetzt weder den Standardrunner noch
-die fünfmodulige Parametrik und löst die frühere Cross-Backend-Abweichung in
-C/D nicht.
+**Stand 29.12.2026 ·** Die H-Graphmessungen stammen aus einem geprüften
+Bundle von `d659a9f`; die aktuelle Ergänzung prüft den Viermodulpfad auf
+Branch `codex/conti-vast-ai`. H bleibt ein optionaler Viermodulpfad. Die
+frühere Fünfmodul-C2-Prüfung wurde vom Nutzer abgeschlossen und liegt
+außerhalb dieser Abnahme; sie wurde hier weder erneut untersucht noch
+gemessen oder geändert.
 
 ## Modell und Vertrag
 
@@ -47,6 +47,93 @@ Der erste CPU-Warp-Lauf brauchte 76.2 s für die JIT-Erstkompilierung; mit
 warmem Cache dauerte der Contracttest 5.2 s. Die Tests belegen keine CUDA-
 Leistung. Auf dem lokalen GTX 980 Ti kann die installierte Torch-Version kein
 CUDA verwenden; die CUDA-Messung unten stammt vom Remotehost.
+
+## Viermodul-Training, Reset und Übergabe
+
+`device` bezeichnet Policy und PPO-Optimizer. `physics_backend` wählt
+`mujoco-cpu` oder `warp`; `physics_device` wählt `cpu` oder `cuda`.
+`auto` bleibt für ältere Configs gültig. CPU-MuJoCo und Warp geben ihre
+Rolloutdaten über denselben Torch-Vertrag aus; Action-Skalierung,
+Hold-/Timeoutsignale und Reward-Komponenten werden gemeinsam berechnet.
+Replay nimmt dieselben Geräte- und Backend-Overrides an. Der Checkpoint
+bleibt als `policy.npz` mit Normalisierungszustand und Metadaten portabel.
+
+Der bereits gespeicherte 10M-Checkpoint wurde mit denselben acht gehaltenen
+Zielzellen, Starts und eingefrorenen Statistiken über 1.152 Policyaktionen
+zwischen CPU-MuJoCo und Warp-CPU verglichen. Alle exakten Episodenfelder
+stimmten. Größte Abweichungen: Observation `1.6111e-4` bei Grenze `3e-4`,
+Action `1.8284e-5` bei `3e-4`, Reward `1.9074e-6` bei `3e-4` und TCP
+`1.6764e-7 m` bei `1e-5 m`. Der Vergleich umfasst 7/8 Erfolge und 1/8
+Timeout; beide Backends hatten 0 Floor-Fehler. Das ist Replay-Parität dieser
+Policy und dieser beiden CPU-Backends, keine Aussage zur Policyqualität oder
+CUDA.
+
+Zusätzlich lief ein policyfreier 100-ms-Abgleich ab dem gespeicherten
+Trainingsstart 21 (`[5, -5, 77]`) mit gehaltenen Motorwerten
+`[2.5, 2.5, 0, 5] mN·m`. Der Probe las nur `train_*`-Arrays der gemessenen
+Bank. Beide Engines liefen 1.000 mal mit `dt=100 µs`; jede 100. Probe war
+eine 10-ms-Policygrenze.
+
+| Messgröße | 1.000 Physikschritte | 10-ms-Grenzen |
+| --- | ---: | ---: |
+| Max. Zeitdelta | `1.12 µs` | `1.12 µs` |
+| Max. `qpos`-Delta | `1.18e-8` | `1.18e-8` |
+| Max. `qvel`-Delta | `6.79e-7` | `5.61e-7` |
+| Max. `qacc`-Delta | `8.43e-3` | `5.37e-3` |
+| Max. Kraftdelta | `1.09e-8 N` | `1.06e-8 N` |
+| Max. Sensor-Delta | `1.10e-4` | `8.28e-5` |
+| Max. TCP-Delta | `1.64e-7 m` | `8.58e-8 m` |
+
+In diesem einen Lauf hatten CPU und Warp jeweils 0 Kontakte und 0 Constraint-
+Zeilen; ihre Kontaktmengen stimmten in allen Schritten überein. Die IMU-Daten
+änderten sich in beiden Engines in allen 1.000 Samples. Das misst keine
+Kontakttransition, weil dieser Start kontaktfrei blieb. Der TCP driftete in
+100 ms maximal `0.477 mm`; gemessene Spitzen waren `6.97 mm/s` (CPU) und
+`7.00 mm/s` (Warp). Das liegt oberhalb der `4 mm/s`-Grenze der Bank-
+Settlingbedingung. Die CPU/Warp-Abweichung blieb klein, aber dieser eine
+post-reset Lauf zeigt, dass die zuvor akzeptierte Ruhephase keine weitere
+100-ms-Ruhe für alle späteren Schritte garantiert. Es wurde keine Toleranz
+gelockert und keine Physik geändert; den Befund nicht auf andere Starts
+verallgemeinern.
+
+Eine CPU-Nachmessung derselben Restore-Prozedur auf allen 24 gespeicherten
+Trainingsstarts fand bei 14/24 mindestens einen `TCP > 4 mm/s`-Schritt in
+den folgenden 100 ms; 0/24 überschritten die konfigurierten
+per-DOF-Geschwindigkeitsgrenzen. Der höchste Wert lag bei `8.00 mm/s`, der
+größte TCP-Drift bei `0.557 mm`. Das ist nur die Trainingsstartmenge und
+keine Cross-Backend-Messung für alle Starts.
+
+Für Start 15 wurde die Messung mit demselben gehaltenen Torque wiederholt.
+Der kontinuierliche Verlauf, kalter Restore und Restore mit dem zuvor
+gespeicherten `qacc_warmstart` lieferten dieselben `8.00 mm/s` Spitze und
+797/1.000 Grenzverletzungen. Das schließt `qacc_warmstart` als Ursache für
+diesen Start aus. Eine einmalige Prüfung mit `settle_window_s=0.2` brauchte
+19.51 s Wandzeit und ließ danach 921/1.000 Schritte über der Grenze. Mit
+`settle_window_s=0.5` brauchte sie 25.15 s und hatte danach in diesem einen
+Start 0/1.000 Grenzverletzungen, Spitze `2.60 mm/s` und Drift `0.251 mm`.
+Das reicht nicht, um die Bankkonfiguration global zu ändern; die Abdeckung
+aller Starts mit längerer Ruhephase bleibt offen.
+
+## Aktuelle Viermodul-Regression
+
+Die gezielte Auswahl für Backend, Torch-Adapter, Trainer und VAST-Launcher
+lief mit optionalem MuJoCo-Warp auf CPU: 55/55 bestanden. Die breite
+Regression führte 175 Tests aus: 170 bestanden, 5 übersprungen, 0 Fehler.
+Die fünf Skips benötigen vier fehlende lokale Sweep-/XML-Artefakte und einmal
+`CONTINUM_REFERENCE_ROOT`. 65 Tests wurden aus dem Scope herausgenommen,
+darunter Fünfsegment-Modelltests, C2-/`arm_reference`-Prüfungen,
+Arm- und arm_reference-bezogene Workspace-Tests sowie die Conti-Pipeline mit
+der 500-Fall-Suite. Es gab
+keinen Validation-/500-Fall-Lauf. Der vollständige Log liegt lokal unter
+`logs/conti/vast-issue27/review-full-suite-modular-four-module.log` und ist
+ignoriert.
+
+Für die Integration von #23/#24 werden ein ausgewählter
+`checkpoint/policy.npz`, das zugehörige `resolved_config.json`, `robot.xml`,
+Checkpoint-Manifest und Code-Stand übergeben. Die zuständige Validation
+liefert ihre Zielbank und verantwortet Auswahl und 500-Fall-Abnahme. Das
+interne `--eval-only` nutzt die im Run gespeicherte Bank und ersetzt diesen
+externen Handoff nicht.
 
 ## Remote-Smoke und Timing
 

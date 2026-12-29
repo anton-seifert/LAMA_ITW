@@ -1,38 +1,51 @@
 # Conti · Übergabe zu Issue #27
 
-**Stand 29.12.2026 · Branch `codex/conti-vast-ai` · Worktree
-`/home/ant/Coding/LAMA_ITW-vast27`.** C1 mit 1 µm verschiebt die
-Cross-Backend-Abweichung nur. C2 scheitert weiter an qvel und Sensoren;
-D bleibt blockiert.
+**Stand 29.12.2026 · Branch `codex/conti-vast-ai` · Checkout
+`/home/ant/Coding/LAMA_ITW-vast27`.** Der optionale Viermodulpfad trennte
+Policy-/Optimizergerät und Physikbackend bisher nicht vollständig. Die
+Integration ergänzt diese Auswahl und hält CPU-MuJoCo und MuJoCo-Warp am
+gleichen Torch-Rollout-, Action-, Reward- und Terminalvertrag.
 
-Der vorhandene RTX-4090-Run mit 10M Transitionen ist lokal gesichert. Der
-gespeicherte Gewinner wurde mit identischen Starts und Normalisierung auf
-CPU-MuJoCo und Warp-CPU über alle acht gehaltenen Fälle geprüft. Beide
-werteten acht Episoden und 1.152 Aktionen aus; alle Replayfelder bestanden
-das feste CPU-Paritätsgate. Der Warp-CPU-Lauf dauerte rund 36 Minuten. Der
-Host ist gestoppt; es gab keine neue Miete.
+Die abgeschlossene Fünfmodul-C2-Prüfung bleibt historische Referenz außerhalb
+dieser Abnahme. C2 und `arm_reference` wurden in diesem Arbeitspaket nicht
+untersucht, geändert oder erneut gemessen. Keine #23/#24-Validation und kein
+500-Fall-Test wurden ausgeführt.
 
-| Etappe | Stand |
-| --- | --- |
-| A | Lokaler/Remote-Smoke, Rücktransfer, Hashes und `dia 12` am Snapshot geprüft; Live-Diagnostik und Resume offen. |
-| B | XML, Integrator und Solver geprüft; C-Trajektorie weicht numerisch ab. |
-| C | 1-µm-Offset geprüft, nicht bestanden; C3 nur historische Diagnose. |
-| D | CPU/Warp-Backends und Regressionen vorhanden; Abnahme wegen C2 offen. |
-| E | Torch-Batchadapter, selektiver Reset und CPU/Warp-Vertrag getestet. |
-| F | 10M-Custom-PPO und CPU-Replay, ein Seed; SB3-/PPO-Vergleich offen. Neue Runs erfassen Revision und Quellbaumhash. |
-| G | 10M-Gewinner über alle acht Testfälle CPU-MuJoCo gegen Warp-CPU geprüft; Replay-Parität bestanden. Vergleichsrunner prüft Episodenzahlen. Mehrseed-Training und belegte Kosten offen; Plan für 20+20, Top 3/100 und 500 dokumentiert. |
-| H | Optionaler Viermodul-/CUDA-Graph-Smoke; keine Policyfreigabe. |
+## Viermodulbefund
 
-**Tests:** gezielter Vergleich 5/5; voll 232 gesamt, 227 bestanden,
-5 übersprungen (423,916 s), keine Fehler. Vier Skips benötigen fehlende
-Sweep-/XML-Artefakte, einer `CONTINUM_REFERENCE_ROOT`. Log liegt lokal unter
-`logs/conti/vast-issue27/review-full-suite-g4.log`.
+Der gespeicherte 10M-Checkpoint bestand den bereits vorhandenen Replayvergleich
+über acht gehaltene Fälle zwischen CPU-MuJoCo und Warp-CPU (1.152 Aktionen,
+exakte Episodenfelder, alle vorab festgelegten numerischen Grenzen bestanden).
+Die aktuelle Ergänzung prüfte vier Modulsegmente, 100 µs Physik und 10 ms
+Policyintervall. Über einen gespeicherten Trainingsstart und 100 ms lagen
+CPU/Warp-Abweichungen in TCP bei höchstens `1.65e-7 m`; der Lauf blieb
+kontaktfrei und misst keine Kontakttransition.
 
-**Nächster Schritt:** Astra prüft den lokalen Commit und die aktualisierte
-Etappenbewertung; danach die C-Active-Set-Abweichung untersuchen. Kein Push
-oder Merge.
+Ein CPU-Follow-up über die 24 gespeicherten Trainingsstarts fand in den
+folgenden 100 ms bei 14 Starts mindestens einen TCP-Schritt über der
+4 mm/s-Settlinggrenze; keine per-DOF-Grenze wurde überschritten. Eine
+0.5-s-Ruhephase beseitigte den TCP-Verstoß für einen einzelnen Start, aber
+das reicht nicht für eine globale Bankänderung. Der Viermodul-Resetbefund
+bleibt offen; Physikparameter und Grenzwerte wurden nicht geändert.
 
-[C1–C3](experiments/conti-vast-c-uebergabe.md) ·
-[G](experiments/conti-vast-g.md) ·
-[VAST-Entscheidung](decisions/conti-vast.md) ·
+## Prüfung und nächster Schritt
+
+55 gezielte Viermodul-, Backend-, Trainer- und Launcher-Tests bestanden.
+Die breite Regression führte 175 Tests aus: 170 bestanden, 5 übersprungen,
+0 Fehler; 65 außerhalb des Scopes liegende Fälle wurden ausgelassen. Darunter
+waren Fünfsegment-Modelltests, C2-/`arm_reference`-Prüfungen, Arm- und
+arm_reference-bezogene Workspace-Tests sowie Tests der 500-Fall-Conti-
+Pipeline. Die fünf Skips benötigen vier fehlende Sweep-/XML-Artefakte und
+einmal `CONTINUM_REFERENCE_ROOT`.
+Der lokale Torch-CUDA-Tensorlauf scheitert auf der GTX 980 Ti (`sm_52`), weil
+das installierte Wheel erst `sm_70` unterstützt; es gab keinen neuen
+CUDA-Trainingslauf oder Remote-Start. Der breite Log liegt ignoriert unter
+`logs/conti/vast-issue27/review-full-suite-modular-four-module.log`.
+
+**Nächster Schritt:** lokalen Commit durch Astra prüfen lassen; kein Push oder
+Merge. Offene Resetabdeckung bei Bedarf im Viermodulpfad mit mehr
+Trainingsstarts belegen, bevor eine Settlingkonfiguration geändert wird.
+
+[H-Experiment](experiments/conti-modular-h.md) ·
+[H-Entscheidung](decisions/conti-modular.md) ·
 [Issue #27](https://github.com/anton-seifert/LAMA_ITW/issues/27).

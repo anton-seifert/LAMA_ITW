@@ -134,9 +134,11 @@ def start_modular(host: str, repo: str, session: str | None = None, *,
                   device: str = "cpu", total_timesteps: int | None = None,
                   smoke: bool = False, num_envs: int | None = None,
                   n_steps: int | None = None, batch_size: int | None = None,
+                  physics_backend: str | None = None,
+                  physics_device: str | None = None,
                   reuse_bank: Path | None = None,
                   code_revision: str | None = None) -> str:
-    """Start the modular PyTorch PPO runner on an existing CUDA/CPU SSH host."""
+    """Start modular PPO with independent policy and physics selections."""
     host = _host(host)
     repo = _remote_path(repo)
     config_path = PurePosixPath(config)
@@ -146,6 +148,10 @@ def start_modular(host: str, repo: str, session: str | None = None, *,
         raise ValueError("Config must be a relative path inside the remote repository.")
     if device not in ("cpu", "cuda"):
         raise ValueError("Device must be either 'cpu' or 'cuda'.")
+    if physics_backend is not None and physics_backend not in ("auto", "mujoco-cpu", "warp"):
+        raise ValueError("Physics backend must be 'auto', 'mujoco-cpu', or 'warp'.")
+    if physics_device is not None and physics_device not in ("auto", "cpu", "cuda"):
+        raise ValueError("Physics device must be 'auto', 'cpu', or 'cuda'.")
     if code_revision is not None and not re.fullmatch(r"[0-9a-fA-F]{7,64}", code_revision):
         raise ValueError("Code revision must be a 7–64 character hexadecimal commit id.")
     if device == "cuda" and not _MODULAR_CUDA_READY:
@@ -185,6 +191,10 @@ def start_modular(host: str, repo: str, session: str | None = None, *,
         python, "-m", "robots.conti.modular_train",
         "--config", str(config_path), "--device", device,
     ]
+    if physics_backend is not None:
+        command.extend(("--physics-backend", physics_backend))
+    if physics_device is not None:
+        command.extend(("--physics-device", physics_device))
     if code_revision is not None:
         command.extend(("--code-revision", code_revision.lower()))
     for option, value in (("--num-envs", num_envs), ("--n-steps", n_steps),
@@ -203,7 +213,7 @@ def start_modular(host: str, repo: str, session: str | None = None, *,
     preflight = [f"test -x {shlex.quote(python)}", "command -v tmux >/dev/null"]
     if remote_bank is not None:
         preflight.append("command -v rsync >/dev/null")
-    if device == "cuda":
+    if device == "cuda" or physics_device == "cuda":
         probe = "import torch; assert torch.cuda.is_available(), 'CUDA is unavailable in this venv'; print(torch.cuda.get_device_name(0))"
         preflight.append(f"{shlex.quote(python)} -c {shlex.quote(probe)}")
     remote = " && ".join((
@@ -853,7 +863,11 @@ def cli():
     modular_parser.add_argument("--config", default="robots/conti/modular_torch_config.json",
                                 help="Config path relative to the remote repo.")
     modular_parser.add_argument("--device", choices=("cuda", "cpu"), default="cpu",
-                                help="Torch policy/optimizer device (default cpu; MuJoCo stays on CPU or Warp CUDA).")
+                                help="Torch policy/optimizer device (default cpu).")
+    modular_parser.add_argument("--physics-backend", choices=("auto", "mujoco-cpu", "warp"),
+                                help="Physics backend, selected independently from --device.")
+    modular_parser.add_argument("--physics-device", choices=("auto", "cpu", "cuda"),
+                                help="Physics device, selected independently from --device.")
     modular_parser.add_argument("--total-timesteps", type=int,
                                 help="Training budget; defaults to 10,000,000 outside --smoke.")
     modular_parser.add_argument("--num-envs", type=int,
@@ -909,6 +923,7 @@ def cli():
                 total_timesteps=args.total_timesteps, smoke=args.smoke,
                 num_envs=args.num_envs, n_steps=args.n_steps,
                 batch_size=args.batch_size, reuse_bank=args.reuse_bank,
+                physics_backend=args.physics_backend, physics_device=args.physics_device,
                 code_revision=args.code_revision,
             )
             print(f"Started modular PPO tmux session {session} on {args.host}.")

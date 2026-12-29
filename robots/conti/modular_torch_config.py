@@ -55,6 +55,9 @@ def validate_config(config: dict) -> None:
     physics_backend = config.setdefault("physics_backend", "auto")
     if physics_backend not in ("auto", "mujoco-cpu", "warp"):
         raise ValueError("physics_backend must be 'auto', 'mujoco-cpu', or 'warp'.")
+    physics_device = config.setdefault("physics_device", "auto")
+    if physics_device not in ("auto", "cpu", "cuda"):
+        raise ValueError("physics_device must be 'auto', 'cpu', or 'cuda'.")
     if not isinstance(config.get("run_id"), str) or not config["run_id"].strip():
         raise ValueError("run_id must be a non-empty string.")
     if not isinstance(config.get("profile_path"), str) or not config["profile_path"]:

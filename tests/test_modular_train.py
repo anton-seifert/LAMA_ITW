@@ -18,6 +18,7 @@ from robots.conti.modular_train import (
     _save_policy,
     _git_revision,
     _source_tree_sha256,
+    _resolve_backend_devices,
     train,
 )
 from robots.conti.modular_torch_config import load_config
@@ -89,6 +90,34 @@ class ModularTorchTrainerTests(unittest.TestCase):
         with patch("robots.conti.modular_train.torch.cuda.is_available", return_value=False):
             with self.assertRaisesRegex(ValueError, "CUDA is unavailable"):
                 train(config, bank_only=True)
+
+    def test_backend_and_device_resolution_is_independent(self):
+        config = dict(self.config, device="cpu", physics_backend="warp", physics_device="cpu")
+        backend, policy_device, physics_device = _resolve_backend_devices(config)
+        self.assertEqual((backend, policy_device.type, physics_device.type),
+                         ("warp", "cpu", "cpu"))
+
+        config = dict(self.config, device="cpu", physics_backend="warp", physics_device="cuda")
+        with patch("robots.conti.modular_train.torch.cuda.is_available", return_value=True), \
+             patch("robots.conti.modular_train.torch.cuda.current_device", return_value=2):
+            backend, policy_device, physics_device = _resolve_backend_devices(config)
+        self.assertEqual((backend, policy_device.type, str(physics_device)),
+                         ("warp", "cpu", "cuda:2"))
+
+        config = dict(self.config, device="cuda", physics_backend="mujoco-cpu",
+                      physics_device="cpu")
+        with patch("robots.conti.modular_train.torch.cuda.is_available", return_value=True):
+            backend, policy_device, physics_device = _resolve_backend_devices(config)
+        self.assertEqual((backend, policy_device.type, physics_device.type),
+                         ("mujoco-cpu", "cuda", "cpu"))
+
+    def test_cpu_physics_rejects_cuda_physics_device(self):
+        config = dict(self.config, device="cpu", physics_backend="mujoco-cpu",
+                      physics_device="cuda")
+        with patch("robots.conti.modular_train.torch.cuda.is_available", return_value=True), \
+             patch("robots.conti.modular_train.torch.cuda.current_device", return_value=0):
+            with self.assertRaisesRegex(ValueError, "MuJoCo CPU backend requires"):
+                _resolve_backend_devices(config)
 
 
 if __name__ == "__main__":

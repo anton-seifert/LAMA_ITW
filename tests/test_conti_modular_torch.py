@@ -20,11 +20,16 @@ from robots.conti.modular_torch_env import (
     ModularTorchEnv,
     ModularVectorEnv,
     ObservationLayout,
+    TorchPolicyVectorAdapter,
     WarpTorchVectorEnv,
+    action_to_motor_torque,
     bending_excess_radians,
     build_goal_bank,
     load_goal_bank,
+    reward_components,
+    compose_actor_observation,
     save_goal_bank,
+    task_status,
 )
 
 
@@ -136,6 +141,95 @@ class ModularTorchEnvironmentTests(unittest.TestCase):
         _, _, _, _, info = env.step(np.full(4, 1.0, dtype=np.float32))
         np.testing.assert_allclose(info["motor_torque_nm"], np.full(4, config["action_limit_nm"]), atol=1e-7)
         env.close()
+
+    def test_shared_action_status_and_reward_contracts_match_numpy_and_torch(self):
+        import torch
+
+        model, profile = self._model_and_profile()
+        config = load_config()
+        actions = np.asarray([-1.2, -1.0, 0.0, 1.2], dtype=np.float32)
+        cpu_torque = action_to_motor_torque(
+            actions, config["action_limit_nm"], model.actuator_ctrlrange)
+        torch_torque = action_to_motor_torque(
+            torch.as_tensor(actions), config["action_limit_nm"], model.actuator_ctrlrange)
+        np.testing.assert_allclose(torch_torque.numpy(), cpu_torque, rtol=0.0, atol=1e-8)
+        np.testing.assert_allclose(cpu_torque, [0.0, 0.0, 0.0025, 0.005], atol=1e-8)
+
+        cpu_status = task_status(
+            0.005, 1, 3, False, goal_radius_m=0.01,
+            hold_steps_required=2, max_episode_steps=3)
+        torch_status = task_status(
+            torch.tensor([0.005]), torch.tensor([1]), torch.tensor([3]),
+            torch.tensor([False]), goal_radius_m=0.01,
+            hold_steps_required=2, max_episode_steps=3)
+        self.assertEqual(cpu_status[:4], (True, 2, True, True))
+        self.assertEqual(bool(torch_status[0][0]), cpu_status[0])
+        self.assertEqual(int(torch_status[1][0]), cpu_status[1])
+        self.assertEqual(bool(torch_status[2][0]), cpu_status[2])
+        self.assertEqual(bool(torch_status[3][0]), cpu_status[3])
+        self.assertEqual(bool(torch_status[4][0]), cpu_status[4])
+        self.assertEqual(bool(torch_status[5][0]), cpu_status[5])
+
+        bend = np.asarray([48.0, 35.0, 46.0, 10.0])
+        cpu_terms = reward_components(
+            0.005, 0.007, cpu_status[0], cpu_status[2], False, cpu_status[5],
+            bend, cpu_torque, np.zeros(4), profile.module_values("bend_reward_threshold_deg"),
+            config["reward"],
+        )
+        torch_terms = reward_components(
+            torch.tensor([0.005]), torch.tensor([0.007]), torch.tensor([cpu_status[0]]),
+            torch.tensor([cpu_status[2]]), torch.tensor([False]),
+            torch.tensor([cpu_status[5]]), torch.as_tensor(bend[None, :], dtype=torch.float32),
+            torch.as_tensor(cpu_torque[None, :], dtype=torch.float32),
+            torch.zeros((1, 4)), profile.module_values("bend_reward_threshold_deg"),
+            config["reward"],
+        )
+        for name, value in cpu_terms.items():
+            self.assertAlmostEqual(float(torch_terms[name][0]), float(value), delta=2e-6,
+                                   msg=name)
+
+    def test_actor_observation_join_order_is_shared_for_numpy_and_torch(self):
+        import torch
+
+        fields = (
+            np.asarray([1.0, 2.0]), np.asarray([3.0]), np.asarray([4.0, 5.0]),
+            np.asarray([6.0, 7.0]), np.asarray([8.0, 9.0, 10.0]),
+        )
+        expected = np.arange(1.0, 11.0)
+        np.testing.assert_array_equal(compose_actor_observation(*fields), expected)
+        batched = [torch.as_tensor(field[None, :], dtype=torch.float32) for field in fields]
+        actual = compose_actor_observation(*batched)
+        self.assertEqual(tuple(actual.shape), (1, 10))
+        np.testing.assert_array_equal(actual.numpy()[0], expected)
+
+    def test_cpu_and_warp_share_policy_substep_count(self):
+        model, _ = self._model_and_profile()
+        self.assertEqual(
+            modular_profile.control_substeps(model, self.config["control_timestep_s"]), 100)
+        with self.assertRaisesRegex(ValueError, "integer number"):
+            modular_profile.control_substeps(model, self.config["control_timestep_s"] + 1e-8)
+
+    def test_torch_policy_adapter_preserves_terminal_observation(self):
+        import torch
+
+        model, profile = self._model_and_profile()
+        bank = self._small_bank(model)
+        config = load_config()
+        config["max_episode_steps"] = 1
+        config["goal_bank"]["minimum_goal_start_distance_m"] = 0.01
+        cpu_vector = ModularVectorEnv(model, profile, config, bank, count=2, seed=19)
+        env = TorchPolicyVectorAdapter(cpu_vector, torch.device("cpu"))
+        initial = env.reset()
+        next_obs, rewards, terminated, truncated, infos, terminal_obs = env.step_torch(
+            torch.zeros((2, model.nu), dtype=torch.float32))
+        self.assertEqual(tuple(initial.shape), (2, 21))
+        self.assertTrue(bool((terminated | truncated).all()))
+        self.assertTrue(bool(torch.isfinite(rewards).all()))
+        np.testing.assert_array_equal(
+            terminal_obs.numpy(),
+            np.stack([info["terminal_observation"] for info in infos]),
+        )
+        self.assertEqual(tuple(next_obs.shape), (2, 21))
 
     def test_bending_penalty_excess_is_in_radians_for_nonzero_error(self):
         import torch

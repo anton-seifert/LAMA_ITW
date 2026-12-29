@@ -440,6 +440,17 @@ def step(model: mujoco.MjModel, data: mujoco.MjData, profile: ModularProfile, *,
         mujoco.mj_step(model, data)
 
 
+def control_substeps(model, policy_period_s: float) -> int:
+    """Return the exact physics-step count for one policy interval."""
+    if not math.isfinite(policy_period_s) or policy_period_s <= 0:
+        raise ValueError("policy period must be finite and positive")
+    value = float(policy_period_s) / float(model.opt.timestep)
+    count = int(round(value))
+    if count < 1 or not math.isclose(value, count, rel_tol=0.0, abs_tol=1e-12):
+        raise ValueError("policy period must be an integer number of model timesteps")
+    return count
+
+
 def module_extension_m(data: mujoco.MjData, model: mujoco.MjModel,
                        profile: ModularProfile) -> list[float]:
     if not profile._slide_coordinates:

@@ -387,6 +387,21 @@ class ContiVastTests(unittest.TestCase):
         self.assertIn("--total-timesteps 12345", remote)
 
     @patch("robots.conti.vast._ssh")
+    def test_start_modular_passes_physics_backend_and_device_independently(self, ssh):
+        vast.start_modular(
+            "vast-profile", "/srv/lama", "conti-mixed-device", device="cpu",
+            physics_backend="warp", physics_device="cuda", smoke=True,
+        )
+        remote = ssh.call_args.args[1]
+        self.assertIn("--device cpu --physics-backend warp --physics-device cuda", remote)
+
+    def test_start_modular_rejects_invalid_physics_selection(self):
+        with self.assertRaisesRegex(ValueError, "Physics backend"):
+            vast.start_modular("vast-profile", "/srv/lama", physics_backend="other")
+        with self.assertRaisesRegex(ValueError, "Physics device"):
+            vast.start_modular("vast-profile", "/srv/lama", physics_device="cuda:0")
+
+    @patch("robots.conti.vast._ssh")
     @patch("robots.conti.vast.subprocess.run")
     def test_start_modular_cuda_defaults_and_checked_bank_upload(self, run, ssh):
         with tempfile.TemporaryDirectory() as directory:

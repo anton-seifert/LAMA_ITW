@@ -35,6 +35,7 @@ from robots.conti.modular_torch_env import (
     GoalBank,
     ModularTorchEnv,
     ModularVectorEnv,
+    TorchPolicyVectorAdapter,
     WarpTorchVectorEnv,
     build_goal_bank,
     load_goal_bank,
@@ -525,7 +526,7 @@ class _WarpScalarEvaluationEnv:
 
     def step(self, action):
         actions = torch.as_tensor(np.asarray(action, dtype=np.float32)[None, :],
-                                  dtype=torch.float32, device=self.vector.device)
+                                  dtype=torch.float32, device=self.vector.policy_device)
         next_obs, rewards, terminated, truncated, infos, terminal_obs = self.vector.step_torch(actions)
         ended = bool((terminated[0] | truncated[0]).item())
         if ended:
@@ -655,7 +656,7 @@ def _collect_rollout(model, normalizer, vector_env, config, device, obs):
 
 
 def _collect_torch_rollout(model, normalizer, vector_env, config, device, obs):
-    """Collect a GPU Warp rollout without copying per-transition arrays to CPU."""
+    """Collect a rollout from a policy-device vector environment."""
     count = vector_env.num_envs
     n_steps = int(config["ppo"]["n_steps"])
     obs_size = vector_env.observation_size
@@ -884,6 +885,38 @@ def _prepare_run(config: dict, run_dir: Path, checkpoint: Path, results: Path,
     return model, profile, bank
 
 
+def _resolve_backend_devices(config: dict) -> tuple[str, torch.device, torch.device]:
+    """Resolve policy and physics selections while preserving legacy auto behavior."""
+    policy_device = torch.device(config["device"])
+    requested_backend = config.get("physics_backend", "auto")
+    requested_device = config.get("physics_device", "auto")
+    if requested_backend == "auto":
+        use_warp = (policy_device.type == "cuda" or requested_device == "cuda")
+        requested_backend = "warp" if use_warp else "mujoco-cpu"
+    if requested_backend not in ("mujoco-cpu", "warp"):
+        raise ValueError("physics_backend must resolve to 'mujoco-cpu' or 'warp'.")
+
+    if requested_device == "auto":
+        physics_device = (policy_device if requested_backend == "warp"
+                          else torch.device("cpu"))
+    elif requested_device == "cpu":
+        physics_device = torch.device("cpu")
+    else:
+        physics_device = torch.device(
+            f"cuda:{torch.cuda.current_device()}" if torch.cuda.is_available() else "cuda")
+
+    if requested_backend == "mujoco-cpu" and physics_device.type != "cpu":
+        raise ValueError("The MuJoCo CPU backend requires physics_device='cpu'.")
+    if requested_backend == "warp" and physics_device.type == "cuda":
+        if not torch.cuda.is_available():
+            raise ValueError("physics_device='cuda' was requested but CUDA is unavailable to PyTorch.")
+        if physics_device.index is None:
+            physics_device = torch.device(f"cuda:{torch.cuda.current_device()}")
+    if policy_device.type == "cuda" and not torch.cuda.is_available():
+        raise ValueError("device='cuda' was requested but CUDA is unavailable to PyTorch.")
+    return requested_backend, policy_device, physics_device
+
+
 def train(config: dict, *, bank_only: bool = False,
           reuse_goal_bank_path: Path | None = None) -> Path:
     validate_config(config)
@@ -893,9 +926,7 @@ def train(config: dict, *, bank_only: bool = False,
         )
     _seed_everything(int(config["seed"]), config["device"])
     torch.set_num_threads(int(config.get("torch_num_threads", 1)))
-    device = torch.device(config["device"])
-    if device.type == "cuda" and not torch.cuda.is_available():
-        raise ValueError("device='cuda' was requested but CUDA is unavailable to PyTorch.")
+    requested_physics_backend, device, physics_device = _resolve_backend_devices(config)
     run_dir, checkpoint_dir, results_dir, tracking_dir = _run_directories(config)
     print(f"Run {config['run_id']} → {run_dir}")
     physics_model, profile, bank = _prepare_run(
@@ -908,35 +939,27 @@ def train(config: dict, *, bank_only: bool = False,
     if int(config["ppo"]["eval_episodes"]) != len(bank.validation):
         raise ValueError("ppo.eval_episodes must equal the number of measured validation cells.")
 
-    requested_physics_backend = config.get("physics_backend", "auto")
-    if requested_physics_backend == "auto":
-        requested_physics_backend = "warp" if device.type == "cuda" else "mujoco-cpu"
     warp_backend = None
     if requested_physics_backend == "warp":
         from robots.conti.warp_backend_contract import create_modular_backends
 
         profile_path = resolve_profile_path(config)
         boundary = int(config["observation"]["imu_boundary"])
-        if device.type == "cuda" and not torch.cuda.is_available():
-            raise ValueError("device='cuda' was requested but CUDA is unavailable to PyTorch.")
-        warp_device = (f"cuda:{torch.cuda.current_device()}" if device.type == "cuda" else "cpu")
+        warp_device = str(physics_device)
         _cpu_backend, warp_backend = create_modular_backends(
             profile_path,
             worlds=int(config["num_envs"]),
             warp_device=warp_device,
-            cuda_graph=device.type == "cuda",
+            cuda_graph=physics_device.type == "cuda",
             policy_period_s=float(config["control_timestep_s"]),
             imu_boundary=boundary if config["observation"]["dual_imu"] else None,
         )
         if warp_backend.identity.xml_sha256 != config["snapshot_xml_sha256"]:
             raise ValueError("Warp backend XML identity does not match the saved run XML.")
-        backend_device = torch.device(warp_backend.device)
-        if (backend_device.type != device.type or
-                (device.index is not None and backend_device.index != device.index)):
-            raise ValueError("Warp and PyTorch selected different CUDA devices.")
         config["simulation_backend"] = {
             "name": warp_backend.backend_name,
-            "device": str(warp_backend.device),
+            "physics_device": str(warp_backend.device),
+            "policy_device": str(device),
             "worlds": int(warp_backend.worlds),
             "cuda_graph": bool(warp_backend.cuda_graph),
             "policy_period_s": float(config["control_timestep_s"]),
@@ -948,23 +971,27 @@ def train(config: dict, *, bank_only: bool = False,
             _write_json(destination, config)
         vector_env = WarpTorchVectorEnv(
             warp_backend, warp_backend.model, warp_backend.profile, config, bank,
-            count=int(config["num_envs"]), seed=int(config["seed"]), split="train")
+            count=int(config["num_envs"]), seed=int(config["seed"]), split="train",
+            policy_device=device)
         obs = vector_env.reset()
         normalizer = TorchRunningNormalizer(vector_env.observation_size, device)
     else:
         config["simulation_backend"] = {
             "name": "mujoco-cpu-profile-step",
-            "device": str(device),
+            "physics_device": str(physics_device),
+            "policy_device": str(device),
             "worlds": int(config["num_envs"]),
             "cuda_graph": False,
         }
         for destination in (run_dir / "resolved_config.json",
                             checkpoint_dir / "resolved_config.json"):
             _write_json(destination, config)
-        vector_env = ModularVectorEnv(physics_model, profile, config, bank,
-                                      count=int(config["num_envs"]), seed=int(config["seed"]))
+        cpu_vector_env = ModularVectorEnv(
+            physics_model, profile, config, bank,
+            count=int(config["num_envs"]), seed=int(config["seed"]))
+        vector_env = TorchPolicyVectorAdapter(cpu_vector_env, device)
         obs = vector_env.reset()
-        normalizer = RunningNormalizer(vector_env.observation_size)
+        normalizer = TorchRunningNormalizer(vector_env.observation_size, device)
     observation_size = vector_env.observation_size
     normalizer.update(obs)
     model = ActorCritic(observation_size, vector_env.action_size, config["network"]).to(device)
@@ -1116,6 +1143,7 @@ def train(config: dict, *, bank_only: bool = False,
 
 def evaluate_checkpoint(path: Path, *, device_override: str | None = None,
                         physics_backend_override: str | None = None,
+                        physics_device_override: str | None = None,
                         output_dir: Path | None = None,
                         test_episode_limit: int | None = None) -> Path:
     checkpoint_path = path.resolve()
@@ -1146,15 +1174,10 @@ def evaluate_checkpoint(path: Path, *, device_override: str | None = None,
         config["device"] = device_override
     if physics_backend_override is not None:
         config["physics_backend"] = physics_backend_override
-    requested_physics_backend = config.get("physics_backend", "auto")
-    if requested_physics_backend == "auto":
-        requested_physics_backend = "warp" if config["device"] == "cuda" else "mujoco-cpu"
-    if requested_physics_backend not in ("mujoco-cpu", "warp"):
-        raise ValueError("Evaluation physics backend must resolve to 'mujoco-cpu' or 'warp'.")
+    if physics_device_override is not None:
+        config["physics_device"] = physics_device_override
+    requested_physics_backend, device, physics_device = _resolve_backend_devices(config)
     _seed_everything(int(config["seed"]), config["device"])
-    device = torch.device(config["device"])
-    if device.type == "cuda" and not torch.cuda.is_available():
-        raise ValueError("device='cuda' was requested but CUDA is unavailable to PyTorch.")
     model, _, profile, profile_path, boundary = _profile_model(config)
     saved_xml = checkpoint_dir / "robot.xml"
     generated_xml = modular_profile.generate_profile_xml(profile)
@@ -1179,12 +1202,11 @@ def evaluate_checkpoint(path: Path, *, device_override: str | None = None,
     if requested_physics_backend == "warp":
         from robots.conti.warp_backend_contract import create_modular_backends
 
-        warp_device = f"cuda:{torch.cuda.current_device()}" if device.type == "cuda" else "cpu"
         _cpu_backend, backend = create_modular_backends(
             profile_path,
             worlds=1,
-            warp_device=warp_device,
-            cuda_graph=device.type == "cuda",
+            warp_device=str(physics_device),
+            cuda_graph=physics_device.type == "cuda",
             policy_period_s=float(config["control_timestep_s"]),
             imu_boundary=boundary if config["observation"]["dual_imu"] else None,
         )
@@ -1192,12 +1214,10 @@ def evaluate_checkpoint(path: Path, *, device_override: str | None = None,
             raise ValueError("Warp evaluation XML does not match the saved checkpoint XML.")
         vector_env = WarpTorchVectorEnv(
             backend, backend.model, backend.profile, config, bank,
-            count=1, seed=int(config["seed"]), split="test")
+            count=1, seed=int(config["seed"]), split="test", policy_device=device)
         env_override = _WarpScalarEvaluationEnv(vector_env)
         observation_size = vector_env.observation_size
     else:
-        if device.type != "cpu":
-            raise ValueError("MuJoCo CPU replay requires device_override='cpu'.")
         env = ModularTorchEnv(model, profile, config, bank,
                               seed=int(config["seed"]), split="test")
         observation_size = env.layout.size
@@ -1207,6 +1227,8 @@ def evaluate_checkpoint(path: Path, *, device_override: str | None = None,
                                     collect_replay=True, env_override=env_override)
     test_result["evaluation_backend"] = {
         "physics": requested_physics_backend,
+        "physics_device": str(physics_device),
+        "policy_device": str(device),
         "device": str(device),
     }
     test_result["evaluation_test_episodes"] = len(bank.test)
@@ -1228,9 +1250,11 @@ def cli(argv=None):
     parser.add_argument("--n-steps", type=int, help="PPO rollout length per world.")
     parser.add_argument("--batch-size", type=int, help="PPO optimizer minibatch size.")
     parser.add_argument("--device", choices=("cpu", "cuda"),
-                        help="CPU MuJoCo or CUDA MuJoCo-Warp batched simulation.")
+                        help="Torch policy and optimizer device.")
     parser.add_argument("--physics-backend", choices=("auto", "mujoco-cpu", "warp"),
-                        help="Select MuJoCo CPU or Warp physics independently of the policy device.")
+                        help="Select the physics backend independently of the policy device.")
+    parser.add_argument("--physics-device", choices=("auto", "cpu", "cuda"),
+                        help="Select the physics device independently of the policy device.")
     parser.add_argument("--code-revision",
                         help="Commit id to record when the remote source bundle has no .git metadata.")
     parser.add_argument("--smoke", action="store_true", help="Short pipeline check with a reduced measured goal bank.")
@@ -1267,6 +1291,8 @@ def cli(argv=None):
         config["device"] = args.device
     if args.physics_backend is not None:
         config["physics_backend"] = args.physics_backend
+    if args.physics_device is not None:
+        config["physics_device"] = args.physics_device
     if args.code_revision is not None:
         config["code_revision_override"] = _git_revision(args.code_revision)
     validate_config(config)
@@ -1274,6 +1300,7 @@ def cli(argv=None):
         results_dir = evaluate_checkpoint(
             args.eval_only, device_override=args.device,
             physics_backend_override=args.physics_backend,
+            physics_device_override=args.physics_device,
             output_dir=args.eval_output_dir)
         print(f"Evaluation written to {results_dir}")
         return 0

@@ -9,8 +9,8 @@ Entscheidung hält fest, was daraus übernommen oder offengelassen wurde.
 - [G: 10M-PPO-Lauf und CPU-Replay](experiments/conti-vast-g.md)
 - [H: modularer CPU/Warp-Backend- und CUDA-Graph-Smoke](experiments/conti-modular-h.md)
 - [Entscheidung zum modularen Conti-Training](decisions/conti-modular.md)
-- [VAST- und C/D-Experimenthistorie](experiments/conti-vast.md)
-- [C1–C3-Übergabe und offene Cross-Backend-Fragen](experiments/conti-vast-c-uebergabe.md)
+- [VAST- und historische C/D-Experimentnotizen](experiments/conti-vast.md)
+- [Abgeschlossene Fünfmodul-C1–C3-Referenz](experiments/conti-vast-c-uebergabe.md)
 - [Entscheidung zum VAST-Messpfad](decisions/conti-vast.md)
 - [GitHub Issue #27](https://github.com/anton-seifert/LAMA_ITW/issues/27)
 

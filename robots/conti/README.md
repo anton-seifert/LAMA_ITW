@@ -174,11 +174,26 @@ conti-vast reconnect --host vast-profile --session conti-cpu-smoke
 ```
 
 Für ein vollständiges Training beträgt das Standardbudget 10.000.000
-Transitions. `--device cuda` nutzt standardmäßig 640 Welten, 25 PPO-Schritte
-und Minibatches zu 2000; diese Werte lassen sich mit `--num-envs`, `--n-steps`
-und `--batch-size` überschreiben. Der dokumentierte 10M-Lauf setzte 1600
-Welten ausdrücklich. `--device cpu` bleibt verfügbar. W&B wird nicht
-verwendet. Metriken und Laufereignisse bleiben lokal unter `tracking/`.
+Transitions. `--device` wählt das Gerät für Policy und PPO-Optimizer;
+`--physics-backend` wählt `mujoco-cpu` oder `warp`, `--physics-device` wählt
+`cpu` oder `cuda`. Die drei Einstellungen sind unabhängig. `auto` erhält das
+bisherige Verhalten: CUDA-Policy wählt Warp auf CUDA, CPU-Policy wählt
+MuJoCo-CPU. `physics_backend=warp` mit `physics_device=cpu` nutzt Warp-CPU;
+MuJoCo-CPU erfordert `physics_device=cpu`. Ältere JSON-Konfigurationen ohne
+`physics_device` lesen sich weiter mit `auto`.
+
+CPU-MuJoCo, Warp-CPU und Warp-CUDA verwenden denselben Policy-Rolloutvertrag.
+CPU-Physik wird für den Torch-Rollout über eine CPU-zu-Policy-Device-Grenze
+adaptiert; Warp hält Physik intern auf dem Backendgerät und gibt Rolloutdaten
+auf dem Policygerät aus. Action-Skalierung, Erfolgs-/Timeoutsignale und
+Reward-Terme verwenden gemeinsame Funktionen. Bereits gespeicherte
+`policy.npz`-Checkpoints bleiben mit ihrer Normalisierung ladbar.
+
+Bei CUDA-Policy gelten außerhalb von `--smoke` weiterhin 640 Welten, 25
+PPO-Schritte und Minibatches zu 2000; diese Werte lassen sich mit
+`--num-envs`, `--n-steps` und `--batch-size` überschreiben. Der dokumentierte
+10M-Lauf setzte 1600 Welten ausdrücklich. W&B wird nicht verwendet; Metriken
+und Laufereignisse bleiben lokal unter `tracking/`.
 
 ```bash
 conti-vast start-modular \
@@ -197,6 +212,15 @@ conti-vast start-modular \
   --session conti-gpu-smoke --device cuda \
   --total-timesteps 40000 --num-envs 1600 --n-steps 25 --batch-size 2000 \
   --reuse-bank /path/to/checked-run/results/goal_bank.npz
+```
+
+Die Auswahl kann getrennt erfolgen, etwa CPU-Policy und Warp-Physik auf CPU:
+
+```bash
+conti-vast start-modular \
+  --host vast-profile --repo /srv/lama \
+  --session conti-warp-cpu-smoke --device cpu \
+  --physics-backend warp --physics-device cpu --smoke
 ```
 
 Optional ersetzt `--config PATH` die versionierte
@@ -226,6 +250,15 @@ prüfen:
 read -rp 'Lokalen Fetch-Ordner eingeben: ' FETCHED
 python -m robots.conti.modular_train --eval-only "$FETCHED/checkpoint/policy.npz" --device cpu
 ```
+
+**Handoff zu #23/#24.** Ein ausgewählter modularer Checkpoint wird als
+`checkpoint/policy.npz` samt eingebetteter Normalisierung und Metadaten
+übergeben. Dazu gehören die passende `resolved_config.json`, `robot.xml`,
+`manifest.json` und der aufgezeichnete Code-Stand. Der Besitzer der
+Validation- und 500-Fall-Auswahl stellt seine Zielbank bereit und bleibt für
+Auswahl und Abnahme zuständig. `--eval-only` vergleicht den Checkpoint mit
+der im selben Run gespeicherten Test-Bank; es ersetzt diese externe Auswahl
+nicht.
 
 **Zerstörungstimer.** Direkt nach dem Erstellen der Instanz die von Vast
 zurückgegebene numerische ID einsetzen. Der lokale Timer wird mit

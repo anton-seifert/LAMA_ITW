@@ -20,9 +20,9 @@ from robots.conti.modular_torch_env import load_goal_bank
 
 
 BACKENDS = {
-    "mujoco-cpu": {"physics_backend": "mujoco-cpu", "device": "cpu"},
-    "warp-cpu": {"physics_backend": "warp", "device": "cpu"},
-    "warp-cuda": {"physics_backend": "warp", "device": "cuda"},
+    "mujoco-cpu": {"physics_backend": "mujoco-cpu", "physics_device": "cpu", "device": "cpu"},
+    "warp-cpu": {"physics_backend": "warp", "physics_device": "cpu", "device": "cpu"},
+    "warp-cuda": {"physics_backend": "warp", "physics_device": "cuda", "device": "cuda"},
 }
 REPLAY_TOLERANCES = {
     "observation": 3e-4,
@@ -197,6 +197,7 @@ def run_comparison(*, config_path: Path | None, bank_path: Path, seeds: tuple[in
                 run_id=run_id,
                 seed=seed,
                 physics_backend=BACKENDS[train_backend]["physics_backend"],
+                physics_device=BACKENDS[train_backend]["physics_device"],
                 device=BACKENDS[train_backend]["device"],
             )
             if code_revision is not None:
@@ -236,6 +237,7 @@ def run_comparison(*, config_path: Path | None, bank_path: Path, seeds: tuple[in
                     run_dir / "checkpoint" / "policy.npz",
                     device_override=BACKENDS[replay_backend]["device"],
                     physics_backend_override=BACKENDS[replay_backend]["physics_backend"],
+                    physics_device_override=BACKENDS[replay_backend]["physics_device"],
                     output_dir=replay_dir,
                     test_episode_limit=test_episodes,
                 )

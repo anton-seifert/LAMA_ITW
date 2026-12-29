@@ -135,16 +135,12 @@ def _select_warp_device(wp, device: str) -> str:
 
 def policy_substeps(model, policy_period_s: float = POLICY_PERIOD_S, *,
                     reference_contract: bool = True) -> int:
-    if not math.isfinite(policy_period_s) or policy_period_s <= 0:
-        raise ValueError("policy period must be finite and positive")
     if reference_contract and not math.isclose(policy_period_s, POLICY_PERIOD_S,
                                                rel_tol=0.0, abs_tol=1e-12):
         raise ValueError("four-module backend contract uses a fixed 10 ms policy period")
-    value = policy_period_s / float(model.opt.timestep)
-    count = int(round(value))
-    if count < 1 or not math.isclose(value, count, rel_tol=0.0, abs_tol=1e-12):
-        raise ValueError("policy period must be an integer number of model timesteps")
-    return count
+    from robots.conti import modular_profile
+
+    return modular_profile.control_substeps(model, policy_period_s)
 
 
 def snapshot_fields(qpos, qvel, ctrl, sensordata, time, qfrc_applied) -> dict:
