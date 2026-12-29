@@ -47,7 +47,7 @@ hr{border:none;border-top:1px solid #385169;margin:16px 0}
 <aside>
 <div id="stats"></div><small>sichtbare Zielvoxel</small>
 <div id="filters"></div>
-<div class="tools"><button id="test">Nur Test</button><button id="all">Alle Ziele</button></div>
+<div class="tools"><button id="measured">Nur Messung</button><button id="all">Alle Messlagen</button></div>
 <div id="excluded"></div>
 <hr>
 <strong>Höhe über der Base</strong>
@@ -58,16 +58,16 @@ hr{border:none;border-top:1px solid #385169;margin:16px 0}
 <small id="starts"></small>
 </aside>
 </div>
-<small>Ein Punkt zeigt die Mitte eines durchfahrenen Voxels. Auch kurze Lastwechsel zählen.
-Die Messung zeigt keine Haltezeiten. Ein Ziel wird innerhalb des gewählten Würfels und der oberen Halbkugel gezogen.</small>
+<small>Ein Punkt zeigt die Mitte eines von TCP-Samples besuchten Voxels. Auch kurze Lastwechsel zählen.
+Der Arbeitsraum enthält nur gemessene Zellen; diese Karte erzeugt keine Targets und keine Split-Zuordnung.</small>
 </main>
 <script>
 const profiles=WORKSPACE_DATA;
 const el=id=>document.getElementById(id), c=el('map'), ctx=c.getContext('2d');
 const num=n=>n.toLocaleString('de-DE',{maximumFractionDigits:3});
 const colors=['#49deca','#ffc165','#ff8198','#b29dff','#66adff','#8593a6'];
-const groups=['train','fixed','random','extended','test','excluded'];
-const names=['Training','Fest','Wechselnd','Erweitert','Abschlusstest','Unter der Base'];
+const groups=['measured','excluded'];
+const names=['Gemessen','Unter der Base'];
 let data,mm,radius,cells,levels,checks,hits,scale;
 let mode='radial',yaw=-.52,pitch=.8,down=null,zoom=false;
 
@@ -75,7 +75,7 @@ function load(index){
     data=profiles[index];
     mm=data.edge_m*1000;
     radius=data.radius_m*1000;
-    const pools={...data.splits,excluded:data.excluded};
+    const pools=data.layers;
     cells=groups.flatMap((key,j)=>pools[key].map(([x,y,z])=>[(x+.5)*mm,(y+.5)*mm,(z+.5)*mm,j,z]));
     levels=Array.from(new Set(cells.map(a=>a[4]))).sort((a,b)=>a-b);
     el('filters').replaceChildren();
@@ -83,8 +83,8 @@ function load(index){
     checks=groups.map((key,j)=>{
         const label=document.createElement('label');
         label.innerHTML='<input type="checkbox" checked style="accent-color:'+colors[j]+'"><span style="color:'+colors[j]+'">'+names[j]+'</span><b>'+num(pools[key].length)+'</b>';
-        if(j<5) el('filters').append(label);
-        else if(data.excluded.length){
+        if(j===0) el('filters').append(label);
+        else if(data.layers.excluded.length){
             el('excluded').append(label);
             const note=document.createElement('small');
             note.textContent='Grau markierte Voxel sind für alle Ziele gesperrt.';
@@ -112,7 +112,7 @@ function text(x,y,t,align='left',col='#c6d9ec'){
     ctx.fillStyle=col;ctx.textAlign=align;ctx.fillText(t,x,y);
 }
 function range(){
-    const a=cells.filter(p=>p[3]!==5 || checks[5].checked);
+    const a=cells.filter(p=>p[3]!==1 || checks[1].checked);
     const bound=a.reduce((r,[x,y,z])=>[Math.max(r[0],Math.hypot(x,y)+mm/2),
         Math.min(r[1],z-mm/2),Math.max(r[2],z+mm/2)],[0,Infinity,-Infinity]);
     if(zoom) return bound;
@@ -201,7 +201,7 @@ function draw(){
         ctx.beginPath();ctx.arc(x,y,size,0,2*Math.PI);ctx.fill();
     }
     ctx.globalAlpha=1;
-    el('stats').textContent=num(hits.filter(h=>h[3][3]!==5).length)+' / '+num(data.occupied);
+    el('stats').textContent=num(hits.filter(h=>h[3][3]!==1).length)+' / '+num(data.occupied);
 }
 function reset(){
     el('pick').textContent='Zellmitte anklicken für die Koordinaten.';
@@ -214,8 +214,8 @@ for(const [id,a,b] of [['radial',0,0],['iso',-.52,.8],['top',0,Math.PI/2],['side
     el(id).onclick=()=>{mode=id;yaw=a;pitch=b;reset()};
 }
 el('zoom').onclick=()=>{zoom=!zoom;reset()};
-for(const id of ['all','test']){
-    el(id).onclick=()=>{checks.forEach((v,j)=>v.checked=id==='all'?j<5:j===4);el('level').value=0;reset()};
+for(const id of ['all','measured']){
+    el(id).onclick=()=>{checks.forEach((v,j)=>v.checked=id==='all'||j===0);el('level').value=0;reset()};
 }
 c.onpointerdown=e=>{c.setPointerCapture(e.pointerId);down=[e.clientX,e.clientY,yaw,pitch]};
 c.onpointermove=e=>{

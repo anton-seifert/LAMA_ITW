@@ -125,8 +125,6 @@ def generate_cases(config, count=500, seed=20261224, workers=1):
 def suite_path(config, path=None):
     if path is not None:
         return Path(path)
-    if config.get("workspace_sha256"):
-        return Path(config["robot_model_path"]).with_name("test_cases.json")
     if config.get("arm_profile"):
         raise ValueError("The nominal 500 cases use different physics. Use diagnostics or dia for this arm.")
     return LEGACY_CASES if config.get("legacy_checkpoint") else DEFAULT_CASES
@@ -139,9 +137,6 @@ def load_cases(path=None, config=None):
     if config is not None and suite["physics"] != physics_signature(
             config, source_only="xml_sha256" in suite["physics"]):
         raise ValueError("Test suite physics differs from the checkpoint. Generate a separate matching suite.")
-    if config and config.get("workspace_sha256") and suite.get("kind", "benchmark") in ("benchmark", "transfer"):
-        if suite.get("workspace_sha256") != config["workspace_sha256"]:
-            raise ValueError("Benchmark and checkpoint use different voxel splits.")
     ids = [row["case_id"] for row in suite["cases"]]
     if len(set(ids)) != len(ids):
         raise ValueError("Duplicate case IDs in test suite.")

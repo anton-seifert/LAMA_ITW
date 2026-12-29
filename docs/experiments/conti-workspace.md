@@ -1,5 +1,9 @@
 # Welche TCP-Bereiche decken die gemessenen Sweeps ab?
 
+Aktueller Stand der versionierten Workspace-Erzeugung und des 0,2-N·m-V3.5-
+Caches: [Sweep V3.5](conti-workspace-v35.md). Der folgende Bericht hält die
+älteren V2/V3/V3.1-Ergebnisse unverändert als historische Vergleichsbasis.
+
 27.12.2026 · [#22](https://github.com/anton-seifert/LAMA_ITW/issues/22) · [Entscheidung](../decisions/conti-workspace.md)
 
 ## Aktuelle Aufnahme mit 0,2 N·m je Motor

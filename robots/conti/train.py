@@ -77,7 +77,7 @@ def _evaluation_callback(eval_env, config, checkpoint_dir, run):
     )
 
 
-def train(config=None, *, final_evaluation=None, workspace=None):
+def train(config=None, *, final_evaluation=None):
     """Run optional held-out evaluation on the saved pair before finishing W&B."""
     config = get_config() if config is None else deepcopy(config)
     config.setdefault("output_root", "logs/conti")
@@ -130,15 +130,6 @@ def train(config=None, *, final_evaluation=None, workspace=None):
                         "eval_freq_vector_steps": config.get("eval_freq", 5555),
                         "versions": {name: importlib.metadata.version(name) for name in
                                      ("mujoco", "numpy", "torch", "stable_baselines3", "gymnasium")}}
-            if workspace is not None:
-                manifest.update(workspace_sha256=config["workspace_sha256"],
-                                voxel_algorithm_version=config["voxel_algorithm_version"],
-                                voxel_sweep_version=config["voxel_sweep_version"],
-                                training_voxel_count=len(config["training_voxels"]),
-                                workspace_seed=workspace["seed"], test_seed=config["test_seed"],
-                                validation_episodes=config["n_eval_episodes"],
-                                extended_episodes=config.get("extended_cases", 100))
-                (checkpoint_dir / "workspace.json").write_text(json.dumps(workspace, allow_nan=False))
             (checkpoint_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
             uploaded_config = wandb_config(config)
             uploaded_config_json = upload_dir / "config.json"
@@ -180,15 +171,7 @@ def train(config=None, *, final_evaluation=None, workspace=None):
             train_env.save(str(checkpoint_dir / "vec_normalize.pkl"))
             record_checkpoint(checkpoint_dir)
 
-        if workspace is not None:
-            from robots.conti.workspace import final_suite
-
-            # Construct the held-out benchmark only once selection has finished.
-            suite = final_suite(config, workspace)
-            (checkpoint_dir / "test_cases.json").write_text(json.dumps(suite, indent=2, allow_nan=False))
         if not run.disabled:
-            if workspace is not None:
-                run.save(str(checkpoint_dir / "test_cases.json"), base_path=str(checkpoint_dir))
             for filename in ("best_model.zip", "vec_normalize.pkl", "robot.xml", "manifest.json"):
                 run.save(str(checkpoint_dir / filename), base_path=str(checkpoint_dir))
             checksums = json.loads((checkpoint_dir / "checksums.json").read_text())

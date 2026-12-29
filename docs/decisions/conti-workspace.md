@@ -2,21 +2,34 @@
 
 [#22](https://github.com/anton-seifert/LAMA_ITW/issues/22) · [Messung](../experiments/conti-workspace.md)
 
-Jede Zelle stammt aus einem TCP-Punkt einer gemessenen Simulation. Die
-Aufteilung durch Rotation füllt keine unbeobachteten Richtungen auf. So
-bleiben Geometrie und Reachability-Schätzung an die verwendete Physik und
-Motorgrenzen gebunden.
+Jede belegte obere Zelle stammt aus einem gemessenen TCP-Punkt oder aus einem
+älteren, als gemessen gekennzeichneten Workspace-Artefakt. Rotation und
+Hüllenfüllung sind im Workspace-Artefakt ausdrücklich ausgeschlossen. Der
+versionierte `lama-itw.conti.workspace`-Datensatz speichert sortierte,
+eindeutige ganzzahlige XYZ-Zellindizes, Meter, Weltkoordinaten, einen
+base-anchored Ursprung `[0, 0, 0]`, die Zellgrenze, Rastergröße, Armradius,
+effektive XML-Identität, Startposen, Herkunft und SHA-256-ID. Schätzungen
+bleiben in einem Diagnoseformat und erscheinen nicht als gemessene Belegung.
+
+Workspace-Ermittlung und Validation sind getrennte Schritte. `--prepare-only`
+misst beziehungsweise lädt nur das Arbeitsraum-Artefakt und benötigt weder
+W&B noch Training. Die Validation liest anschließend genau dieses Artefakt,
+erzeugt eine eigene versionierte Split-Datei, die `workspace_id` referenziert,
+und übernimmt daraus die Trainings- und Evaluationszuordnung. Eine Änderung
+an Modell, Raster oder Zellen macht die Split-Referenz ungültig. Eine
+`explicit_transfer`-Karte erhält die ursprüngliche Modell- und Workspace-ID;
+übertragene Zellen werden nicht als unter dem Zielmodell gemessen umgedeutet.
 
 Der Resolver nutzt zuerst eine Karte mit exakt passender Physik, Armlänge,
-Zielradius, Rastergröße und Holdout-Aufteilung. Passende Rohspuren können ein
-anderes Raster ohne neuen Sweep erzeugen. Ohne beides werden 72 Sweep-Fälle
-und 20 eingeschwungene Startposen gemessen, bevor W&B startet. `--resweep`
-erzwingt eine neue Aufnahme. `--workspace PATH` prüft einen expliziten Map-Pfad
-streng.
+Zielradius und Rastergröße. Passende Rohspuren können ein anderes Raster ohne
+neuen Sweep erzeugen. Ohne beides werden 72 Sweep-Fälle und 20 eingeschwungene
+Startposen gemessen. `--resweep` erzwingt eine neue Aufnahme. `--workspace PATH`
+prüft einen expliziten Artefaktpfad streng.
 
 `--reuse PATH` ist ein expliziter Transfer für ein Modell mit gleicher
 Gesamtlänge. Bei geänderter Physik werden 20 Startposen neu gemessen. Die
-Karte wird als `kind=transfer` markiert und gilt nicht als regulärer Benchmark.
+Zellen werden als `kind=explicit_transfer` markiert und gelten nicht als
+unter der Zielphysik gemessene Reachability.
 Nach einer Änderung von Seilführung, Motorlimit oder Mechanik neu messen.
 Die 45° pro Modul sind ein Reward-Term und kein physischer Anschlag.
 
