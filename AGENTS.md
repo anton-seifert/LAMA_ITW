@@ -33,6 +33,36 @@ und prüfe mit `git status -sb`, auf welchem Branch du arbeitest und welche
 die relevanten Dateien. Bei einer Frage zuerst antworten. Eine Diskussion
 allein ist kein Auftrag, Code zu ändern.
 
+## Ein Issue, ein Chat, ein dauerhafter Worktree
+
+1. **Zuordnen.** Genanntes Issue lesen und auf Passung prüfen, sonst zuerst
+   die [Issues](https://github.com/anton-seifert/LAMA_ITW/issues) durchsuchen.
+   Chat nach `#<Nummer> · <Kurzthema>` benennen und das Issue verknüpfen,
+   soweit verfügbar. `git status -sb`, `git worktree list`, `git branch -a`
+   und die [lokale Übersicht](README.md#paralleles-arbeiten) prüfen.
+   Fehlt Issue oder Branch, Auswahl oder Neuanlage mit dem Nutzer klären,
+   sofern noch nicht autorisiert. Bei unklarer Zuordnung vor Änderungen fragen.
+2. **Isolieren.** Hauptordner auf sauberem `main` lassen. Vorhandenen
+   Issue-Worktree wiederverwenden. Für neue Arbeit nach Freigabe den Branch
+   `codex/issue-<Nummer>-<thema>` ab geprüfter Basis und einen dauerhaften
+   Worktree außerhalb des Repos im Home-Verzeichnis verwenden. Keine Arbeit
+   in temporären Ordnern ablegen. Ein Branch bewahrt nur Commits. Bestehende
+   Namen und aktive Klone respektieren. Nie automatisch den Branch wechseln,
+   lokale Änderungen verwerfen oder Ergebnisse verschieben.
+3. **Koordinieren.** Vor dem ersten Schreibzugriff den eigenen Checkout mit
+   `claim` anmelden. Bei separaten Klonen dasselbe Board wie im Hauptrepo
+   verwenden. Alle beteiligten Agenten arbeiten unter einer Zuständigkeit
+   pro Issue. Der koordinierende Agent teilt Dateien eindeutig zu. Gemeinsame
+   Pfade prüfen, im selben Checkout nur mit geklärter Zuständigkeit schreiben.
+   Zwischen Branches mögliche Konflikte in der Übergabe vermerken. Keine
+   fremden Änderungen mitnehmen. Ein fehlender Eintrag belegt keine Inaktivität.
+4. **Abschließen.** Vor Übergabe Status, Diff und Tests prüfen. Lokale
+   Ergebnisse, offene Entscheidungen und nächsten Schritt festhalten. Mit
+   `release` die eigene Zuständigkeit freigeben. Bei unterbrochenen Arbeiten
+   die bisherige Zuordnung vor einer Übernahme klären. Worktrees erst nach
+   Freigabe und dem [Abschlusscheck](README.md#worktree-abschließen) entfernen.
+   Branchlöschung, Remote-Änderungen und Feature-Merges separat behandeln.
+
 ## Wann einen neuen Chat vorschlagen?
 
 Erinnere den Nutzer **einmal beim Wechsel zu einem größeren, eigenständigen

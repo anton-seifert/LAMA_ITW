@@ -1,10 +1,29 @@
-# Conti · Übergabe zu Issue #27
+# Conti · Übergabe
 
-**Stand 29.12.2026 · Branch `codex/conti-vast-ai` · Checkout
-`/home/ant/Coding/LAMA_ITW-vast27`.** Der optionale Viermodulpfad trennte
-Policy-/Optimizergerät und Physikbackend bisher nicht vollständig. Die
-Integration ergänzt diese Auswahl und hält CPU-MuJoCo und MuJoCo-Warp am
-gleichen Torch-Rollout-, Action-, Reward- und Terminalvertrag.
+**Repo-Stand 29.12.2026 · lokales `main` mit integriertem Workflow für
+[#29](https://github.com/anton-seifert/LAMA_ITW/issues/29).** Der Merge bleibt
+lokal; es gab keinen Push. Der aktive Conti-Arbeitsstand zu
+[#27](https://github.com/anton-seifert/LAMA_ITW/issues/27) liegt weiterhin auf
+Branch `codex/conti-vast-ai` im Checkout `/home/ant/Coding/LAMA_ITW-vast27`.
+
+## Lokaler Worktree-Workflow (#29)
+
+`tools/worktrees.py` zeigt Issue-Zuordnungen und mögliche Dateikonflikte
+standardmäßig lesend an. Claims und Registrierungen bleiben lokal in
+`lama-worktrees.json` unter dem gemeinsamen Git-Verzeichnis. Die Schritte für
+Issue-Branches und dauerhafte Worktrees stehen in
+[README · Paralleles Arbeiten](../README.md#paralleles-arbeiten); die
+verbindlichen Agentenregeln stehen in [AGENTS.md](../AGENTS.md).
+
+**Geprüft:** `tests/test_worktrees.py` sowie die Text- und HTML-Ausgabe der
+Board-CLI bestanden. Andere Worktrees und Feature-Branches blieben unberührt.
+
+## Aktives Conti-Arbeitspaket (#27)
+
+Der optionale Viermodulpfad trennte Policy-/Optimizergerät und Physikbackend
+bisher nicht vollständig. Die Integration ergänzt diese Auswahl und hält
+CPU-MuJoCo und MuJoCo-Warp am gleichen Torch-Rollout-, Action-, Reward- und
+Terminalvertrag.
 
 Die abgeschlossene Fünfmodul-C2-Prüfung bleibt historische Referenz außerhalb
 dieser Abnahme. C2 und `arm_reference` wurden in diesem Arbeitspaket nicht
@@ -53,8 +72,9 @@ Episodenfelder, 2/2 Erfolge und bestand alle Replaytoleranzen. Die
 Ergebnisse liegen lokal in
 `logs/conti/vast-issue27/review-924e4c4-old-policy-2case-comparison.json`.
 
-**Nächster Schritt:** Dokumentationscommit durch Astra prüfen lassen; kein
-Push oder Merge.
+**Nächster Schritt:** Astra prüft den lokalen #29-Merge und die aktualisierte
+Übergabe. Der #27-Arbeitsstand bleibt auf seinem bestehenden Branch und wird
+dort separat weitergeführt.
 
 [H-Experiment](experiments/conti-modular-h.md) ·
 [H-Entscheidung](decisions/conti-modular.md) ·
