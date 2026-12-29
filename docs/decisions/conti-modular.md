@@ -57,8 +57,10 @@ Grenze. Bei Start 15 waren kontinuierlicher Verlauf, kalter Restore und
 Restore mit `qacc_warmstart` identisch, sodass der Warmstart nicht die
 Ursache ist. Eine 0.5-s-Ruhephase beseitigte den Verstoß bei diesem einzelnen
 Start, ist aber keine ausreichende Evidenz für eine globale Änderung der
-Bankkonfiguration. Die Reset-Abdeckung bleibt für den Viermodulpfad offen;
-dieser Befund ändert die abgeschlossene Fünfmodul-Prüfung nicht.
+Bankkonfiguration. Die Reset-Abdeckung bleibt als separate Viermodul-
+Einschränkung offen, ist nach der aktuellen Scopeentscheidung aber kein
+Abnahmeblocker. Dieser Befund ändert die abgeschlossene Fünfmodul-Prüfung
+nicht.
 
 Erneut entscheiden, wenn eine neue Modulmechanik oder ein nicht passiv
 abgeleiteter Sensorstart hinzukommt, wenn der Zieladapter zwischen Geräten

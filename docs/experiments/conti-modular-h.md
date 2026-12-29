@@ -113,6 +113,9 @@ diesen Start aus. Eine einmalige Prüfung mit `settle_window_s=0.2` brauchte
 Start 0/1.000 Grenzverletzungen, Spitze `2.60 mm/s` und Drift `0.251 mm`.
 Das reicht nicht, um die Bankkonfiguration global zu ändern; die Abdeckung
 aller Starts mit längerer Ruhephase bleibt offen.
+Dieser dokumentierte Resetbefund ist nach der aktuellen Scopeentscheidung
+kein Abnahmeblocker; weitere Reset- oder Einschwingversuche gehören nicht zu
+dieser Abnahme.
 
 ## Aktuelle Viermodul-Regression
 
@@ -127,6 +130,25 @@ der 500-Fall-Suite. Es gab
 keinen Validation-/500-Fall-Lauf. Der vollständige Log liegt lokal unter
 `logs/conti/vast-issue27/review-full-suite-modular-four-module.log` und ist
 ignoriert.
+
+## Gespeicherte 10M-Policy nach `924e4c4`
+
+Checkpoint und gemessene Bank blieben unverändert (SHA-256
+`ae69552de31c3577bcf7fe959e6828a529785fbc782fe345b6c69506465f9ceb` und
+`75eab3f2d0270b30bc88f222620e899e50e655d0c73d38df7cb50b41593c0104`). Die
+alte 10M-Policy lud auf dem aktuellen MuJoCo-CPU-Pfad und replayte alle acht
+gespeicherten internen Testfälle über 1.152 Aktionen: 7/8 Erfolge, 1/8
+Timeouts und 0 Floor-Fehler.
+
+Ein gezielter Vergleich derselben zwei gespeicherten Testfälle auf MuJoCo-CPU
+und Warp-CPU wertete 98 Aktionen aus. Beide hatten 2/2 Erfolge und 0
+Floor-Fehler. Episodenfelder waren exakt gleich; die Maximalabweichungen
+betrugen `1.6111e-4` in Observation, `1.6883e-5` in Action, `7.30e-7` im
+Reward, `6.30e-7` in Reward-Komponenten und `1.19e-7 m` am TCP. Alle Werte
+lagen innerhalb der bestehenden Replaytoleranzen. Das ist
+Checkpoint-Kompatibilität und Backend-Parität dieser zwei Fälle, keine
+Policyfreigabe. Die Ergebnisdatei liegt ignoriert unter
+`logs/conti/vast-issue27/review-924e4c4-old-policy-2case-comparison.json`.
 
 Für die Integration von #23/#24 werden ein ausgewählter
 `checkpoint/policy.npz`, das zugehörige `resolved_config.json`, `robot.xml`,

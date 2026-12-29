@@ -26,7 +26,9 @@ folgenden 100 ms bei 14 Starts mindestens einen TCP-Schritt über der
 4 mm/s-Settlinggrenze; keine per-DOF-Grenze wurde überschritten. Eine
 0.5-s-Ruhephase beseitigte den TCP-Verstoß für einen einzelnen Start, aber
 das reicht nicht für eine globale Bankänderung. Der Viermodul-Resetbefund
-bleibt offen; Physikparameter und Grenzwerte wurden nicht geändert.
+bleibt als bekannte Einschränkung dokumentiert und ist kein Abnahmeblocker.
+Physikparameter und Grenzwerte wurden nicht geändert; weitere
+Reset-/Einschwingversuche gehören nicht zu dieser Abnahme.
 
 ## Prüfung und nächster Schritt
 
@@ -42,9 +44,17 @@ das installierte Wheel erst `sm_70` unterstützt; es gab keinen neuen
 CUDA-Trainingslauf oder Remote-Start. Der breite Log liegt ignoriert unter
 `logs/conti/vast-issue27/review-full-suite-modular-four-module.log`.
 
-**Nächster Schritt:** lokalen Commit durch Astra prüfen lassen; kein Push oder
-Merge. Offene Resetabdeckung bei Bedarf im Viermodulpfad mit mehr
-Trainingsstarts belegen, bevor eine Settlingkonfiguration geändert wird.
+Nach `924e4c4` blieb der gespeicherte 10M-Checkpoint unverändert
+(`ae69552de31c3577bcf7fe959e6828a529785fbc782fe345b6c69506465f9ceb`). Der
+aktuelle CPU-Pfad replayte alle acht gespeicherten internen Testfälle: 7/8
+Erfolge, 1 Timeout und 0 Floor-Fehler. Der gezielte Warp-CPU-Vergleich auf
+denselben ersten zwei Fällen hatte exakt gleiche
+Episodenfelder, 2/2 Erfolge und bestand alle Replaytoleranzen. Die
+Ergebnisse liegen lokal in
+`logs/conti/vast-issue27/review-924e4c4-old-policy-2case-comparison.json`.
+
+**Nächster Schritt:** Dokumentationscommit durch Astra prüfen lassen; kein
+Push oder Merge.
 
 [H-Experiment](experiments/conti-modular-h.md) ·
 [H-Entscheidung](decisions/conti-modular.md) ·
