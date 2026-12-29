@@ -1,16 +1,18 @@
-"""Small SSH/tmux and checkpoint-return helper for headless Conti runs.
+"""Small SSH/tmux, checkpoint-return and budget-timer helpers for Conti runs.
 
 No command here creates a cloud instance, installs remote packages, or uploads
 the worktree. The remote repository and its virtual environment must already
 exist. ``fetch --source`` uses a local copy transport for offline checks.
+``arm-destroy`` only schedules deletion of an explicitly supplied instance ID.
 """
 
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -29,6 +31,7 @@ from shared.paths import project_path
 _HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 _SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}\Z")
 _RUN = re.compile(r"[0-9]{8}-[0-9]{6}(?:-[A-Za-z0-9._-]+)?\Z")
+_INSTANCE_ID = re.compile(r"[0-9]{1,20}\Z")
 
 
 def _host(value: str) -> str:
@@ -99,6 +102,213 @@ def start(host: str, repo: str, train_args=(), session: str | None = None, *, on
     ))
     _ssh(host, remote)
     return session
+
+
+def start_modular(host: str, repo: str, session: str | None = None, *,
+                  config: str = "robots/conti/modular_torch_config.json",
+                  device: str = "cuda", total_timesteps: int | None = None,
+                  smoke: bool = False) -> str:
+    """Start the modular PyTorch PPO runner on an existing CUDA/CPU SSH host."""
+    host = _host(host)
+    repo = _remote_path(repo)
+    config_path = PurePosixPath(config)
+    if (config_path.is_absolute() or not config_path.parts
+            or any(part in ("", ".", "..") for part in config_path.parts)
+            or "\n" in config or "\r" in config or "\0" in config):
+        raise ValueError("Config must be a relative path inside the remote repository.")
+    if device not in ("cpu", "cuda"):
+        raise ValueError("Device must be either 'cpu' or 'cuda'.")
+    if smoke and total_timesteps is not None:
+        raise ValueError("The modular smoke mode uses its own reduced budget; omit --total-timesteps.")
+    if total_timesteps is None and not smoke:
+        total_timesteps = 10_000_000
+    if total_timesteps is not None and (isinstance(total_timesteps, bool)
+                                        or not isinstance(total_timesteps, int)
+                                        or total_timesteps <= 0):
+        raise ValueError("Total timesteps must be a positive integer.")
+
+    session = _session(session or (
+        "conti-modular-" + datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+        + "-" + uuid.uuid4().hex[:6]
+    ))
+    python = str(PurePosixPath(repo) / ".venv/bin/python")
+    command = [
+        python, "-m", "robots.conti.modular_train",
+        "--config", str(config_path), "--device", device,
+    ]
+    if smoke:
+        command.append("--smoke")
+    else:
+        command.extend(("--total-timesteps", str(total_timesteps)))
+    training = shlex.join([
+        "env", "MUJOCO_GL=disable", "PYTHONUNBUFFERED=1", *command,
+    ])
+    preflight = [f"test -x {shlex.quote(python)}", "command -v tmux >/dev/null"]
+    if device == "cuda":
+        probe = "import torch; assert torch.cuda.is_available(), 'CUDA is unavailable in this venv'; print(torch.cuda.get_device_name(0))"
+        preflight.append(f"{shlex.quote(python)} -c {shlex.quote(probe)}")
+    remote = " && ".join((
+        *preflight,
+        "tmux new-session -d"
+        f" -s {shlex.quote(session)}"
+        f" -c {shlex.quote(repo)} "
+        f"{shlex.quote('tmux set-option -p remain-on-exit on && exec ' + training)}",
+    ))
+    _ssh(host, remote)
+    return session
+
+
+def destroy_window_seconds(*, max_cost: float = 5.0, hourly_cap: float = 0.60,
+                           transfer_reserve: float = 1.0,
+                           billing_grace_hours: float = 1.0) -> int:
+    """Return a conservative runtime with transfer and one billed hour reserved."""
+    values = (max_cost, hourly_cap, transfer_reserve, billing_grace_hours)
+    if not all(math.isfinite(value) for value in values):
+        raise ValueError("Budget, hourly cap, transfer reserve and billing grace must be finite.")
+    if max_cost <= 0 or hourly_cap <= 0 or transfer_reserve < 0 or billing_grace_hours < 0:
+        raise ValueError("Budget and hourly cap must be positive; reserves cannot be negative.")
+    hours = (max_cost - transfer_reserve) / hourly_cap - billing_grace_hours
+    seconds = math.floor(hours * 60) * 60
+    if seconds <= 0:
+        raise ValueError("Budget is too small for the hourly cap and reserved costs.")
+    return seconds
+
+
+def _vastai_cli(path: str | Path | None = None) -> Path:
+    """Find the existing Vast CLI without reading or storing its API key."""
+    configured = path or os.environ.get("VASTAI_CLI") or shutil.which("vastai")
+    if configured is None:
+        configured = Path.home() / ".local/share/codex-tools/vastai-cli/bin/vastai"
+    candidate = Path(configured).expanduser()
+    if not candidate.is_absolute():
+        resolved = shutil.which(str(candidate))
+        if resolved is None:
+            raise FileNotFoundError("vastai CLI not found; set VASTAI_CLI or install the CLI first.")
+        candidate = Path(resolved)
+    if (candidate.is_symlink() or not candidate.is_file()
+            or not os.access(candidate, os.X_OK)):
+        raise FileNotFoundError("vastai CLI must be an executable regular file.")
+    if any(char.isspace() for char in str(candidate)):
+        raise ValueError("vastai CLI path cannot contain whitespace for the systemd unit.")
+    return candidate.resolve()
+
+
+def _systemd_user(command, *, runner=subprocess.run) -> subprocess.CompletedProcess:
+    result = runner(command, check=False, text=True, capture_output=True)
+    if result.returncode:
+        detail = (result.stderr or "").strip()
+        raise RuntimeError(
+            f"systemd user command failed with exit status {result.returncode}"
+            + (f": {detail}" if detail else "")
+        )
+    return result
+
+
+def _require_linger(*, runner=subprocess.run) -> None:
+    """Require existing user lingering; never enable or modify it here."""
+    user = os.environ.get("USER") or Path.home().name
+    result = runner(
+        ["loginctl", "show-user", user, "-p", "Linger", "--value"],
+        check=False, text=True, capture_output=True,
+    )
+    if result.returncode or result.stdout.strip().lower() != "yes":
+        raise RuntimeError(
+            "User systemd lingering must already be enabled for a reboot-persistent timer; "
+            "no account setting was changed."
+        )
+
+
+def schedule_destroy(instance_id: str, *, max_cost: float = 5.0,
+                     hourly_cap: float = 0.60, transfer_reserve: float = 1.0,
+                     billing_grace_hours: float = 1.0,
+                     unit_dir: Path | None = None,
+                     cli_path: str | Path | None = None,
+                     now: datetime | None = None,
+                     runner=subprocess.run, require_linger: bool = True) -> dict:
+    """Install a persistent one-shot timer to destroy only ``instance_id``."""
+    if not isinstance(instance_id, str) or not _INSTANCE_ID.fullmatch(instance_id):
+        raise ValueError("Instance ID must contain decimal digits only.")
+    seconds = destroy_window_seconds(
+        max_cost=max_cost, hourly_cap=hourly_cap,
+        transfer_reserve=transfer_reserve,
+        billing_grace_hours=billing_grace_hours,
+    )
+    if require_linger:
+        _require_linger(runner=runner)
+    cli = _vastai_cli(cli_path)
+    if unit_dir is None:
+        config_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+        unit_dir = config_home / "systemd/user"
+    unit_dir = Path(unit_dir).expanduser()
+    if unit_dir.is_symlink():
+        raise ValueError("Systemd unit directory cannot be a symbolic link.")
+    unit_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not unit_dir.is_dir():
+        raise ValueError("Systemd unit path must be a directory.")
+    unit = f"conti-vast-destroy-{instance_id}"
+    service_path, timer_path = unit_dir / f"{unit}.service", unit_dir / f"{unit}.timer"
+    if service_path.exists() or timer_path.exists():
+        raise FileExistsError(f"A destroy timer for instance {instance_id} already exists.")
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        raise ValueError("Timer start time must include a timezone.")
+    deadline = (now.astimezone(timezone.utc) + timedelta(seconds=seconds))
+    if deadline.microsecond:
+        deadline = deadline.replace(microsecond=0) + timedelta(seconds=1)
+    service_text = (
+        "[Unit]\n"
+        f"Description=Destroy Vast.ai instance {instance_id} at the Conti budget deadline\n\n"
+        "[Service]\n"
+        "Type=oneshot\n"
+        f"ExecStart={cli} destroy instance {instance_id} --yes\n"
+    )
+    timer_text = (
+        "[Unit]\n"
+        f"Description=Budget deadline for Vast.ai instance {instance_id}\n\n"
+        "[Timer]\n"
+        f"OnCalendar={deadline.strftime('%Y-%m-%d %H:%M:%S UTC')}\n"
+        "Persistent=true\n"
+        f"Unit={unit}.service\n\n"
+        "[Install]\n"
+        "WantedBy=timers.target\n"
+    )
+    created = []
+    try:
+        for path, content in ((service_path, service_text), (timer_path, timer_text)):
+            with path.open("x", encoding="utf-8") as stream:
+                stream.write(content)
+            os.chmod(path, 0o600)
+            created.append(path)
+        _systemd_user(["systemctl", "--user", "daemon-reload"], runner=runner)
+        _systemd_user(
+            ["systemctl", "--user", "enable", "--now", f"{unit}.timer"],
+            runner=runner,
+        )
+    except Exception:
+        runner(
+            ["systemctl", "--user", "disable", "--now", f"{unit}.timer"],
+            check=False, text=True, capture_output=True,
+        )
+        for path in created:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+        runner(
+            ["systemctl", "--user", "daemon-reload"],
+            check=False, text=True, capture_output=True,
+        )
+        raise
+    return {
+        "instance_id": instance_id,
+        "unit": unit,
+        "deadline": deadline,
+        "runtime_seconds": seconds,
+        "max_cost": max_cost,
+        "hourly_cap": hourly_cap,
+        "transfer_reserve": transfer_reserve,
+        "billing_grace_hours": billing_grace_hours,
+    }
 
 
 def status(host: str, session: str) -> str:
@@ -270,7 +480,9 @@ def fetch(*, source_run: Path | None = None, host: str | None = None,
 
 
 def cli():
-    parser = argparse.ArgumentParser(description="Headless Conti tmux control and safe checkpoint return.")
+    parser = argparse.ArgumentParser(
+        description="Headless Conti tmux control, safe result return and Vast budget timers."
+    )
     commands = parser.add_subparsers(dest="command", required=True)
 
     start_parser = commands.add_parser("start", help="Start remote training in detached tmux (remote repo must be ready).")
@@ -281,6 +493,21 @@ def cli():
                               help="Allow W&B online upload. Default is local offline logging.")
     start_parser.add_argument("--train-args", nargs=argparse.REMAINDER,
                               help="Arguments for robots.conti.run after --train-args; defaults to arm_reference/workspace_v2 smoke.")
+
+    modular_parser = commands.add_parser(
+        "start-modular", help="Start modular PyTorch PPO on an existing CUDA/CPU SSH host."
+    )
+    modular_parser.add_argument("--host", required=True, help="SSH config alias; credentials stay in SSH config/agent.")
+    modular_parser.add_argument("--repo", required=True, help="Absolute path to the existing remote worktree.")
+    modular_parser.add_argument("--session", help="Optional tmux session name.")
+    modular_parser.add_argument("--config", default="robots/conti/modular_torch_config.json",
+                                help="Config path relative to the remote repo.")
+    modular_parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda",
+                                help="Torch policy/optimizer device (default cuda; MuJoCo stays on CPU).")
+    modular_parser.add_argument("--total-timesteps", type=int,
+                                help="Training budget; defaults to 10,000,000 outside --smoke.")
+    modular_parser.add_argument("--smoke", action="store_true",
+                                help="Run the short pipeline check; this is not a quality evaluation.")
 
     for name in ("status", "reconnect"):
         sub = commands.add_parser(name, help=f"{name.capitalize()} an existing remote tmux session.")
@@ -294,6 +521,19 @@ def cli():
     fetch_parser.add_argument("--remote-run", help="Absolute remote run directory; required with --host.")
     fetch_parser.add_argument("--output-root", type=Path, help="Local destination root (default logs/conti).")
 
+    destroy_parser = commands.add_parser(
+        "arm-destroy", help="Schedule a persistent destroy timer for one exact Vast instance ID."
+    )
+    destroy_parser.add_argument("--instance-id", required=True, help="Numeric ID returned for the rented instance.")
+    destroy_parser.add_argument("--max-cost", type=float, default=5.0,
+                                help="Hard run budget in USD (default 5.00).")
+    destroy_parser.add_argument("--hourly-cap", type=float, default=0.60,
+                                help="Maximum all-in price per hour, including disk (default 0.60).")
+    destroy_parser.add_argument("--transfer-reserve", type=float, default=1.0,
+                                help="Dollars reserved for data transfer (default 1.00).")
+    destroy_parser.add_argument("--billing-grace-hours", type=float, default=1.0,
+                                help="One-hour billing/teardown cushion (default 1.00).")
+
     args = parser.parse_args()
     try:
         if args.command == "start":
@@ -302,10 +542,28 @@ def cli():
                 train_args = train_args[1:]
             session = start(args.host, args.repo, train_args, args.session, online=args.online)
             print(f"Started tmux session {session} on {args.host}.")
+        elif args.command == "start-modular":
+            session = start_modular(
+                args.host, args.repo, args.session,
+                config=args.config, device=args.device,
+                total_timesteps=args.total_timesteps, smoke=args.smoke,
+            )
+            print(f"Started modular PPO tmux session {session} on {args.host}.")
         elif args.command == "status":
             print(status(args.host, args.session), end="")
         elif args.command == "reconnect":
             reconnect(args.host, args.session)
+        elif args.command == "arm-destroy":
+            timer = schedule_destroy(
+                args.instance_id, max_cost=args.max_cost, hourly_cap=args.hourly_cap,
+                transfer_reserve=args.transfer_reserve,
+                billing_grace_hours=args.billing_grace_hours,
+            )
+            print(
+                f"Scheduled destroy for Vast instance {timer['instance_id']} at "
+                f"{timer['deadline'].isoformat()} (budget ${timer['max_cost']:.2f}, "
+                f"${timer['hourly_cap']:.2f}/h cap, ${timer['transfer_reserve']:.2f} transfer reserve)."
+            )
         else:
             if args.host and not args.remote_run:
                 parser.error("--remote-run is required with --host.")

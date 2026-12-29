@@ -3,10 +3,12 @@
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
+from datetime import datetime, timezone
 
 import cloudpickle
 
@@ -167,6 +169,113 @@ class ContiVastTests(unittest.TestCase):
     def test_cli_passes_train_args_without_opening_a_connection(self, ssh):
         vast.cli()
         self.assertIn("robots.conti.run --skip-test", ssh.call_args.args[1])
+
+    @patch("robots.conti.vast._ssh")
+    def test_start_modular_defaults_to_cuda_and_preflights_it_before_tmux(self, ssh):
+        session = vast.start_modular("vast-profile", "/srv/lama", "conti-gpu-smoke", smoke=True)
+        self.assertEqual(session, "conti-gpu-smoke")
+        remote = ssh.call_args.args[1]
+        self.assertIn("torch.cuda.is_available()", remote)
+        self.assertIn("tmux new-session -d", remote)
+        self.assertIn("robots.conti.modular_train", remote)
+        self.assertIn("--device cuda", remote)
+        self.assertIn("--smoke", remote)
+        self.assertNotIn("--total-timesteps", remote)
+
+    @patch("robots.conti.vast._ssh")
+    def test_start_modular_normal_run_uses_requested_device_and_budget(self, ssh):
+        vast.start_modular(
+            "vast-profile", "/srv/lama", "conti-gpu-run",
+            config="robots/conti/custom.json", device="cpu", total_timesteps=12345,
+        )
+        remote = ssh.call_args.args[1]
+        self.assertNotIn("torch.cuda.is_available()", remote)
+        self.assertIn("--config robots/conti/custom.json --device cpu", remote)
+        self.assertIn("--total-timesteps 12345", remote)
+
+    def test_start_modular_rejects_config_escape_and_conflicting_smoke_budget(self):
+        with self.assertRaisesRegex(ValueError, "relative path"):
+            vast.start_modular("vast-profile", "/srv/lama", config="../outside.json")
+        with self.assertRaisesRegex(ValueError, "smoke mode"):
+            vast.start_modular("vast-profile", "/srv/lama", smoke=True, total_timesteps=123)
+
+    def test_destroy_window_reserves_transfer_and_a_billing_hour(self):
+        self.assertEqual(vast.destroy_window_seconds(), 5 * 3600 + 40 * 60)
+        with self.assertRaisesRegex(ValueError, "too small"):
+            vast.destroy_window_seconds(max_cost=1.0, hourly_cap=0.60, transfer_reserve=1.0)
+
+    def test_schedule_destroy_writes_exact_instance_persistent_units(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            unit_dir, cli = base / "units", base / "bin/vastai"
+            cli.parent.mkdir()
+            cli.write_text("#!/bin/sh\nexit 0\n")
+            cli.chmod(0o755)
+            calls = []
+
+            def runner(command, **kwargs):
+                calls.append(command)
+                return subprocess.CompletedProcess(command, 0, stdout="yes\n", stderr="")
+
+            now = datetime(2026, 12, 29, 12, 0, 0, tzinfo=timezone.utc)
+            result = vast.schedule_destroy(
+                "123456", max_cost=2.0, hourly_cap=1.0,
+                transfer_reserve=0.25, billing_grace_hours=0.25,
+                unit_dir=unit_dir, cli_path=cli, now=now, runner=runner,
+            )
+
+            service = unit_dir / "conti-vast-destroy-123456.service"
+            timer = unit_dir / "conti-vast-destroy-123456.timer"
+            self.assertEqual(result["deadline"], datetime(2026, 12, 29, 13, 30, 0, tzinfo=timezone.utc))
+            self.assertIn("destroy instance 123456 --yes", service.read_text())
+            self.assertIn("OnCalendar=2026-12-29 13:30:00 UTC", timer.read_text())
+            self.assertIn("Persistent=true", timer.read_text())
+            self.assertEqual(service.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(timer.stat().st_mode & 0o777, 0o600)
+            self.assertIn(["systemctl", "--user", "enable", "--now", "conti-vast-destroy-123456.timer"], calls)
+
+    def test_schedule_destroy_rejects_non_numeric_id_before_systemd(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cli = Path(directory) / "vastai"
+            cli.write_text("#!/bin/sh\nexit 0\n")
+            cli.chmod(0o755)
+            runner = Mock()
+            with self.assertRaisesRegex(ValueError, "decimal digits"):
+                vast.schedule_destroy("123;rm", unit_dir=Path(directory) / "units",
+                                      cli_path=cli, runner=runner)
+            runner.assert_not_called()
+
+    def test_schedule_destroy_rolls_back_units_if_systemd_enable_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            unit_dir, cli = base / "units", base / "vastai"
+            cli.write_text("#!/bin/sh\nexit 0\n")
+            cli.chmod(0o755)
+            calls = []
+
+            def runner(command, **kwargs):
+                calls.append(command)
+                status = 1 if command[:4] == ["systemctl", "--user", "enable", "--now"] else 0
+                return subprocess.CompletedProcess(command, status, stdout="", stderr="failed")
+
+            with self.assertRaisesRegex(RuntimeError, "systemd user command failed"):
+                vast.schedule_destroy("777", unit_dir=unit_dir, cli_path=cli,
+                                      runner=runner, require_linger=False)
+            self.assertFalse((unit_dir / "conti-vast-destroy-777.service").exists())
+            self.assertFalse((unit_dir / "conti-vast-destroy-777.timer").exists())
+            self.assertIn(["systemctl", "--user", "disable", "--now", "conti-vast-destroy-777.timer"], calls)
+
+    @patch("robots.conti.vast._ssh")
+    @patch("sys.argv", [
+        "conti-vast", "start-modular", "--host", "vast-profile", "--repo", "/srv/lama",
+        "--device", "cuda", "--smoke",
+    ])
+    def test_cli_exposes_modular_cuda_smoke(self, ssh):
+        vast.cli()
+        remote = ssh.call_args.args[1]
+        self.assertIn("robots.conti.modular_train", remote)
+        self.assertIn("--device cuda", remote)
+        self.assertIn("--smoke", remote)
 
 
 if __name__ == "__main__":
