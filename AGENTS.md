@@ -63,6 +63,12 @@ allein ist kein Auftrag, Code zu ändern.
    Freigabe und dem [Abschlusscheck](README.md#worktree-abschließen) entfernen.
    Branchlöschung, Remote-Änderungen und Feature-Merges separat behandeln.
 
+Nach einem genehmigten Push nach `main` im passenden Issue einen kurzen
+Kommentar mit der Änderung und Links auf die tatsächlich veröffentlichten
+Commits oder den PR hinterlassen. Commit-Texte, wo passend, mit
+`Refs #<Nummer>` dem Issue zuordnen. Erst kommentieren, wenn der Remote-Stand
+bestätigt ist.
+
 ## Phasenplan pro Issue
 
 Für konkrete Arbeit an einem Issue pflegt der koordinierende Chat einen lokal
