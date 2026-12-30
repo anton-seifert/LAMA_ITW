@@ -63,6 +63,26 @@ allein ist kein Auftrag, Code zu ändern.
    Freigabe und dem [Abschlusscheck](README.md#worktree-abschließen) entfernen.
    Branchlöschung, Remote-Änderungen und Feature-Merges separat behandeln.
 
+## Phasenplan pro Issue
+
+Für konkrete Arbeit an einem Issue pflegt der koordinierende Chat einen lokal
+einsehbaren Phasenplan unter
+`~/Coding/LAMA_ITW-worktrees/todo/issue-<Nummer>.md`. Alle Chats und Agenten
+zu diesem Issue verwenden dieselbe Datei und ergänzen sie unter der
+Zuständigkeit des koordinierenden Chats; separate oder doppelte Pläne sind
+nicht vorgesehen. Der koordinierende Chat hält den Plan auch bei Delegation
+aktuell.
+
+Vor jedem Umsetzungspaket den Plan erstellen oder lesen. Bei einem
+Phasenwechsel, Blocker, einer Übergabe oder bewusstem Überspringen aktualisieren.
+Der Plan zeigt den aktuellen Stand und die nächste Aktion; jede Phase enthält
+einen kurzen Ergebnis- oder Prüfhinweis mit Link. Zulässige Statuswerte sind
+`offen`, `in Arbeit`, `erledigt`, `blockiert`, `übersprungen` und `verschoben`.
+Für `verschoben` den Grund und das Ziel-Issue oder den Zielpfad angeben; für
+`übersprungen` den Grund und, falls relevant, die Bedingung für eine
+Wiederaufnahme. Reine Gespräche ohne konkrete Arbeit brauchen keine
+Statusdatei.
+
 ## Wann einen neuen Chat vorschlagen?
 
 Erinnere den Nutzer **einmal beim Wechsel zu einem größeren, eigenständigen

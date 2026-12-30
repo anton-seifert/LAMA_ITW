@@ -277,6 +277,33 @@ koordinieren. Geplante Dateien einzeln relativ zur Repo-Wurzel angeben.
 Bei Überschneidungen zuerst Zuständigkeiten klären. Vorhandene parallele
 Features getrennt lassen und gemeinsame Dateien beim späteren Merge prüfen.
 
+### Phasenplan pro Issue
+
+Für konkrete Arbeit an einem Issue führen der koordinierende Chat und alle
+beteiligten Agenten gemeinsam eine lokale Markdown-Datei unter
+`~/Coding/LAMA_ITW-worktrees/todo/issue-<Nummer>.md`. Sie liegt außerhalb der
+Checkouts und ist dadurch für getrennte Klone verfügbar. Pro Issue gibt es
+genau diese eine Liste. Vor einem Umsetzungspaket lesen oder erstellen; bei
+Phasenwechsel, Blocker, Übergabe oder bewusstem Überspringen aktualisieren.
+Den aktuellen Stand, nächste Aktion und einen kurzen Ergebnis- oder Prüfhinweis
+mit Link eintragen.
+
+```markdown
+# Phasenplan · Issue #<Nummer>
+
+Issue: [<Kurzthema>](https://github.com/anton-seifert/LAMA_ITW/issues/<Nummer>)
+Koordination: <Chat oder Owner>
+
+| Phase | Status | Nächster Schritt | Ergebnis / Prüfung |
+| --- | --- | --- | --- |
+| <konkrete Phase> | offen | <Aktion> | <Ergebnis oder Prüfung mit Link> |
+```
+
+Statuswerte: `offen`, `in Arbeit`, `erledigt`, `blockiert`, `übersprungen`,
+`verschoben`. Bei `verschoben` Grund und Ziel-Issue oder Zielpfad angeben; bei
+`übersprungen` Grund und gegebenenfalls Wiederaufnahmebedingung. Reine
+Gespräche ohne konkrete Arbeit benötigen keinen Phasenplan.
+
 ### Weitere Klone
 
 Verknüpfte Worktrees erscheinen automatisch. Für einen **separaten** lokalen
