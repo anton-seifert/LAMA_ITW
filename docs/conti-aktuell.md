@@ -84,8 +84,8 @@ Episodenfelder, 2/2 Erfolge und bestand alle Replaytoleranzen. Die
 Ergebnisse liegen lokal in
 `logs/conti/vast-issue27/review-924e4c4-old-policy-2case-comparison.json`.
 
-**Nächster Schritt:** Bei Bedarf den Live-Viewer mit `model four-local-axial`
-öffnen. #27 bleibt auf seinem bestehenden Branch; die früheren
+**Nächster Schritt** Bei Bedarf den Live-Viewer mit `model four-local-axial`
+öffnen. #27 bleibt auf seinem bestehenden Branch. Die früheren
 Viermodul-Reset- und Sweepbefunde sind durch Issue #32 nicht abgeschlossen.
 
 [H-Experiment](experiments/conti-modular-h.md) ·

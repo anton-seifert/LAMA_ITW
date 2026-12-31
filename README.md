@@ -47,7 +47,7 @@ In einer vorhandenen Umgebung: `source .venv/bin/activate` und bei Bedarf
 
 Nach dem im [Schnelleinstieg](#schneller-einstieg) beschriebenen Editable-Install
 öffnet `model four-local-axial` das policy-freie Viermodulmodell direkt.
-Alternativ zeigt `model -l` den Listeneintrag `four-local-axial`; bei `model`
+Alternativ zeigt `model -l` den Listeneintrag `four-local-axial`. Bei `model`
 die Nummer dieses Eintrags wählen. Das Modell startet mit Nullsteuerung. Die
 Motorsteuerungen stehen rechts im MuJoCo-Viewer.
 
