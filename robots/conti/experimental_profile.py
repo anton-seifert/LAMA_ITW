@@ -8,7 +8,7 @@ calling ``mujoco.mj_step`` directly bypasses those corrections.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import math
 from pathlib import Path
@@ -250,6 +250,39 @@ def make_model(profile_path: str | Path | None = None, *, imu_boundary: int | No
     if not np.allclose(lengths, profile.module_length_m, rtol=0.0, atol=1e-10):
         raise RuntimeError("profile initial module lengths do not match the glass L0")
     return model, data, profile
+
+
+def make_four_local_axial_model() -> tuple[mujoco.MjModel, mujoco.MjData, ExperimentalProfile]:
+    """Build the viewer variant from the glass trial's compiled model."""
+    model, data, profile = make_model()
+    elements = profile.elements_per_module
+    module_stiffness = (0.8307888029396937, 0.7105258686264625, 0.5902629343132312, 0.47)
+    for stiffness, bends in zip(module_stiffness, profile._bend_coordinates, strict=True):
+        for _, dof, _ in bends:
+            model.jnt_stiffness[model.dof_jntid[dof]] = stiffness * elements
+            model.dof_damping[dof] = 0.009 * elements
+
+    local_profile = replace(
+        profile,
+        profile_id="four-local-axial",
+        description="Viewer-only variant with per-slide axial progression and linear bending.",
+        axial_knee_m=profile.axial_knee_m / elements,
+        axial_cubic_stiffness_n_per_m3=profile.axial_cubic_stiffness_n_per_m3 * elements**3,
+    )
+    mujoco.mj_forward(model, data)
+    return model, data, local_profile
+
+
+def step_four_local_axial(model: mujoco.MjModel, data: mujoco.MjData,
+                          profile: ExperimentalProfile, *, nstep: int) -> None:
+    """Apply the local cubic correction before every viewer physics step."""
+    for _ in range(nstep):
+        data.qfrc_applied[:] = 0.0
+        for slides in profile._slide_coordinates:
+            for qpos, dof in slides:
+                extension = float(data.qpos[qpos] - model.qpos0[qpos])
+                data.qfrc_applied[dof] = axial_nonlinear_restoring_force(extension, profile)
+        mujoco.mj_step(model, data)
 
 
 def apply_profile_forces(model: mujoco.MjModel, data: mujoco.MjData,

@@ -14,6 +14,12 @@ Entscheidung hält fest, was daraus übernommen oder offengelassen wurde.
 - [Entscheidung zum VAST-Messpfad](decisions/conti-vast.md)
 - [GitHub Issue #27](https://github.com/anton-seifert/LAMA_ITW/issues/27)
 
+## Issue #32 · Viermodulmodell mit lokaler Axialprogression
+
+- [Viewer- und Mechanikversuch](experiments/conti-viermodul-axialprogression.md)
+- [Entscheidung zum Viewerprofil](decisions/conti-viermodul-axialprogression.md)
+- [GitHub Issue #32](https://github.com/anton-seifert/LAMA_ITW/issues/32)
+
 ## Weitere Conti-Referenzen
 
 - [Workspace V3.5](experiments/conti-workspace-v35.md) ·

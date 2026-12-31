@@ -33,6 +33,8 @@ In einer vorhandenen Umgebung: `source .venv/bin/activate` und bei Bedarf
 | `train --smoke` | Nominalmodell kurz prüfen, ohne W&B oder Abschlusstest |
 | `train` | Nominales Continuum-Training mit W&B, Validation und Abschlusstest |
 | `model` | Modell im MuJoCo-Viewer auswählen |
+| `model -l` | Verfügbare Viewer-Modelle auflisten |
+| `model four-local-axial` | Viermodulmodell mit lokaler Axialprogression direkt öffnen |
 | `model 1` | Parametrischen Arm ohne Policy im MuJoCo-Viewer öffnen |
 | `model run` | Modell des mit `rr` ausgewählten Checkpoints ansehen |
 | `rr` | Neuesten vollständigen Checkpoint auswählen |
@@ -42,6 +44,12 @@ In einer vorhandenen Umgebung: `source .venv/bin/activate` und bei Bedarf
 | `dia 12` | Timeline für Diagnosefall 12 öffnen |
 | `score` | 500 Abschlusstestfälle ohne Viewer ausführen |
 | `tests` | Dieselben 500 Fälle im Viewer ansehen und Bericht speichern |
+
+Nach dem im [Schnelleinstieg](#schneller-einstieg) beschriebenen Editable-Install
+öffnet `model four-local-axial` das policy-freie Viermodulmodell direkt.
+Alternativ zeigt `model -l` den Listeneintrag `four-local-axial`; bei `model`
+die Nummer dieses Eintrags wählen. Das Modell startet mit Nullsteuerung. Die
+Motorsteuerungen stehen rechts im MuJoCo-Viewer.
 
 Auf diesem Workspace-Branch bleibt `train --arm` ohne Workspace-Schalter der
 Stable-Pfad mit getrennt gemessenen Zielen. Die Validation-Seite nutzt für

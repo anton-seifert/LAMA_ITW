@@ -108,6 +108,38 @@ class ShortcutTests(unittest.TestCase):
             policy.assert_not_called()
             self.assertEqual(launch.call_count, 3)
 
+    def test_local_axial_model_menu_and_passive_viewer(self):
+        with patch("robots.conti.settings.get_config", return_value=get_config()):
+            for args in (["model", "-l"], ["model"]):
+                with patch.object(sys, "argv", args), patch("builtins.input", return_value=""), \
+                        redirect_stdout(io.StringIO()) as output:
+                    view.model_cli()
+                lines = output.getvalue().splitlines()
+                self.assertIn("train --arm", lines[0])
+                self.assertIn("config.py", lines[1])
+                self.assertEqual(lines[-1].split(maxsplit=1)[1], "four-local-axial")
+            with patch.object(sys, "argv", ["model", lines[-1].split()[0]]), \
+                    patch.object(view, "_launch") as launch:
+                view.model_cli()
+                self.assertEqual(launch.call_args.args[0].source, "four-local-axial")
+
+        screen = Mock()
+        screen.cam.lookat = np.zeros(3)
+        screen.lock.return_value = nullcontext()
+        screen.is_running.side_effect = (True, False)
+        with patch.object(sys, "argv", ["model", "four-local-axial"]), \
+                patch("robots.conti.settings.get_config", side_effect=AssertionError), \
+                patch("mujoco.viewer.launch_passive", return_value=nullcontext(screen)) as passive:
+            view.model_cli()
+            model, data = passive.call_args.args
+            self.assertTrue(passive.call_args.kwargs["show_right_ui"])
+        self.assertEqual(screen.sync.call_count, 2)
+        np.testing.assert_array_equal(screen.cam.lookat, [0, 0, .18])
+        self.assertEqual(screen.cam.distance, .85)
+        self.assertEqual(model.opt.timestep, .0001)
+        self.assertAlmostEqual(data.time, .01)
+        np.testing.assert_array_equal(data.ctrl, 0)
+
     def test_interactive_view_refuses_a_missing_display(self):
         with patch.object(sys, "argv", ["conti-view"]), patch.dict(os.environ, {}, clear=True), \
                 patch("shared.viewer.sys.platform", "linux"), patch("mujoco.viewer.launch") as launch:
