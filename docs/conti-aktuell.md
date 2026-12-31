@@ -1,10 +1,22 @@
 # Conti · Übergabe
 
-**Repo-Stand 29.12.2026 · lokales `main` mit integriertem Workflow für
-[#29](https://github.com/anton-seifert/LAMA_ITW/issues/29).** Der Merge bleibt
-lokal; es gab keinen Push. Der aktive Conti-Arbeitsstand zu
-[#27](https://github.com/anton-seifert/LAMA_ITW/issues/27) liegt weiterhin auf
-Branch `codex/conti-vast-ai` im Checkout `/home/ant/Coding/LAMA_ITW-vast27`.
+**Repo-Stand 31.12.2026 · Basis für #32 `cdfe6f0`.** Der veröffentlichte
+Workflow für [#29](https://github.com/anton-seifert/LAMA_ITW/issues/29) ist
+enthalten. #27 läuft separat auf `codex/conti-vast-ai` im Checkout
+`/home/ant/Coding/LAMA_ITW-vast27`.
+
+## Aktuelles Arbeitspaket · Issue #32
+
+Im Worktree `codex/issue-32-viermodul-axialprogression` enthält Feature-Commit
+`3954dd1` den policy-freien Viewerpfad `four-local-axial`. Gemeldet sind 45
+bestandene Tests und fünf optionale Warp-Skips. Die Teststellen sind
+[experimental profile](../tests/test_conti_experimental_profile.py) und
+[Viewer-Auswahl](../tests/test_conti_shortcuts.py). Der Live-Viewer wurde nach
+der Implementierung nicht geöffnet. Frühere Inline-Viewerwerte und der nicht
+gespeicherte Timinglauf sind in der
+[Versuchsnotiz](experiments/conti-viermodul-axialprogression.md) getrennt
+gekennzeichnet. Die [Entscheidung](decisions/conti-viermodul-axialprogression.md)
+begrenzt die Aussage auf dieses Viewerprofil.
 
 ## Lokaler Worktree-Workflow (#29)
 
@@ -72,9 +84,9 @@ Episodenfelder, 2/2 Erfolge und bestand alle Replaytoleranzen. Die
 Ergebnisse liegen lokal in
 `logs/conti/vast-issue27/review-924e4c4-old-policy-2case-comparison.json`.
 
-**Nächster Schritt:** Astra prüft den lokalen #29-Merge und die aktualisierte
-Übergabe. Der #27-Arbeitsstand bleibt auf seinem bestehenden Branch und wird
-dort separat weitergeführt.
+**Nächster Schritt:** Bei Bedarf den Live-Viewer mit `model four-local-axial`
+öffnen. #27 bleibt auf seinem bestehenden Branch; die früheren
+Viermodul-Reset- und Sweepbefunde sind durch Issue #32 nicht abgeschlossen.
 
 [H-Experiment](experiments/conti-modular-h.md) ·
 [H-Entscheidung](decisions/conti-modular.md) ·
