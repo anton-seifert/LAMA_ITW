@@ -6,10 +6,14 @@ import json
 from pathlib import Path
 from pickle import UnpicklingError
 from tempfile import TemporaryDirectory
+import time
 import xml.etree.ElementTree as ET
 
 from shared.paths import project_path
 from shared.viewer import prefer_x11, require_display
+
+
+FOUR_LOCAL_AXIAL = "four-local-axial"
 
 
 @dataclass(frozen=True)
@@ -75,15 +79,18 @@ def _choices(config):
         except (OSError, ValueError, ET.ParseError):
             continue
 
+    yield Choice(FOUR_LOCAL_AXIAL, FOUR_LOCAL_AXIAL)
+
 
 def model_cli():
     parser = argparse.ArgumentParser(description="Conti-Modell für den MuJoCo-Viewer auswählen.")
-    parser.add_argument("choice", nargs="?", help="Nummer, arm, run, local, XML oder Arm-Parameter als JSON")
+    parser.add_argument("choice", nargs="?", help=f"Nummer, arm, run, local, {FOUR_LOCAL_AXIAL}, XML oder Arm-Parameter als JSON")
     parser.add_argument("-l", "--list", action="store_true", help="Nur die Modelle auflisten.")
     args = parser.parse_args()
     prefer_x11()
     try:
         direct = {"1": "arm", "2": "local", "run": "run", "arm": "arm", "local": "local"}
+        direct[FOUR_LOCAL_AXIAL] = FOUR_LOCAL_AXIAL
         if args.choice in direct and not args.list:
             source = direct[args.choice]
             return _launch(Choice(source, source))
@@ -118,10 +125,35 @@ def model_cli():
         parser.error(str(error))
 
 
+def _show_four_local_axial(viewer):
+    from robots.conti.experimental_profile import make_four_local_axial_model, step_four_local_axial
+
+    model, data, profile = make_four_local_axial_model()
+    sync_period = 0.01
+    nstep = round(sync_period / model.opt.timestep)
+    print(f"{FOUR_LOCAL_AXIAL} · ctrl [0…{profile.operating_limit_nm:g}] N·m", flush=True)
+    with viewer.launch_passive(model, data, show_right_ui=True) as screen:
+        with screen.lock():
+            screen.cam.lookat[:] = (0, 0, 0.18)
+            screen.cam.distance = 0.85
+        screen.sync()
+        while screen.is_running():
+            started_at = time.monotonic()
+            with screen.lock():
+                step_four_local_axial(model, data, profile, nstep=nstep)
+            screen.sync()
+            remaining = sync_period - (time.monotonic() - started_at)
+            if remaining > 0:
+                time.sleep(remaining)
+
+
 def _launch(choice, local_config=None):
     require_display()
     import mujoco
     from mujoco import viewer
+
+    if choice.source == FOUR_LOCAL_AXIAL:
+        return _show_four_local_axial(viewer)
 
     def show(model, data, path):
         limits = ", ".join(f"{lo:g}…{hi:g}" for lo, hi in sorted(set(map(tuple, model.actuator_ctrlrange))))

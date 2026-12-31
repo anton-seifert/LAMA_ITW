@@ -13,14 +13,69 @@ from robots.conti.experimental_profile import (
     axial_nonlinear_restoring_force,
     axial_restoring_force,
     generate_profile_xml,
+    make_four_local_axial_model,
     make_model,
     module_extension_m,
     snapshot,
     step,
+    step_four_local_axial,
 )
 
 
 class ExperimentalProfileTests(unittest.TestCase):
+    def test_viewer_axial_correction_is_local_and_symmetric(self):
+        model, data, profile = make_four_local_axial_model()
+        slides = profile._slide_coordinates[0]
+        for sign in (-1, 1):
+            for positions_mm, expected in (((4, 4, 4), (1.08, 1.08, 1.08)),
+                                           ((1, 10, 1), (0, 370.44, 0))):
+                with self.subTest(sign=sign, positions_mm=positions_mm):
+                    mujoco.mj_resetData(model, data)
+                    for (qpos, _), position_mm in zip(slides, positions_mm, strict=True):
+                        data.qpos[qpos] = sign * position_mm / 1000
+                    data.ctrl[:] = 0.12
+                    step_four_local_axial(model, data, profile, nstep=1)
+                    forces = np.zeros(model.nv)
+                    for (_, dof), force in zip(slides, expected, strict=True):
+                        forces[dof] = -sign * force
+                    np.testing.assert_allclose(data.qfrc_applied, forces, atol=1e-12)
+                    mujoco.mj_resetData(model, data)
+                    np.testing.assert_array_equal(data.ctrl, 0)
+
+    def test_viewer_ramp_and_load_changes_match_inline_reference(self):
+        model, data, profile = make_four_local_axial_model()
+        reference, expected, _ = make_model()
+        for module, stiffness in enumerate((0.8307888029396937, 0.7105258686264625,
+                                             0.5902629343132312, 0.47), 1):
+            for element in range(1, 4):
+                for axis in ("x", "y"):
+                    joint = reference.joint(f"seg{module}_elem{element}_bend_{axis}")
+                    joint.stiffness[:] = 3 * stiffness
+                    reference.dof_damping[joint.dofadr[0]] = 0.027
+
+        slides = [reference.joint(j) for j in range(reference.njnt)
+                  if reference.joint(j).type[0] == mujoco.mjtJoint.mjJNT_SLIDE]
+        np.testing.assert_array_equal(model.jnt_stiffness, reference.jnt_stiffness)
+        np.testing.assert_allclose(model.dof_damping, reference.dof_damping, rtol=0, atol=4e-18)
+        np.testing.assert_array_equal([joint.stiffness[0] for joint in slides], 1260)
+        saw_progression = False
+        loads = [(torque, 0, 0, 0) for torque in np.linspace(0, .12, 21)]
+        loads += [(0, .12, 0, 0)] * 20 + [(0, 0, 0, 0)] * 20
+        for load in loads:
+            data.ctrl[:] = expected.ctrl[:] = load
+            step_four_local_axial(model, data, profile, nstep=100)
+            for _ in range(100):
+                for joint in slides:
+                    displacement = expected.qpos[joint.qposadr[0]]
+                    over_knee = max(abs(displacement) - .003, 0)
+                    expected.qfrc_applied[joint.dofadr[0]] = -math.copysign(
+                        1.08e9 * over_knee**3, displacement)
+                    saw_progression |= over_knee > 0
+                mujoco.mj_step(reference, expected)
+            np.testing.assert_allclose(data.qpos, expected.qpos, rtol=0, atol=1e-12)
+            np.testing.assert_allclose(data.qvel, expected.qvel, rtol=0, atol=1e-10)
+        self.assertTrue(saw_progression)
+
     def test_exact_initial_length_no_stops_and_operating_limit(self):
         model, data, profile = make_model()
         slide_ids = [
