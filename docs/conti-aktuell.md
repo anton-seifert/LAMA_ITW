@@ -5,6 +5,20 @@ Workflow für [#29](https://github.com/anton-seifert/LAMA_ITW/issues/29) ist
 enthalten. #27 läuft separat auf `codex/conti-vast-ai` im Checkout
 `/home/ant/Coding/LAMA_ITW-vast27`.
 
+## Issue #31 · Kalibrierter CPU-Sweep
+
+Im Issue-Worktree `codex/issue-31-sweep-basisebene` reproduzieren die
+isolierten Kaltläufe das direkte Raster und den V3.5-Workspace exakt.
+Der Vierer erreicht 670 r-z-Zellen und 84.346 Workspace-Voxel in 428,095 s.
+Der Fünfer erreicht 722 r-z-Zellen und 125.935 Workspace-Voxel in 623,805 s.
+Je Modell sind alle 21 Pfade replay-verifiziert. Die Vollsuite meldet 272
+bestandene Tests, 17 Skips und 133 bestandene Subtests. Nächster Schritt
+ist die Abnahme des Fünfers durch den koordinierenden Chat.
+
+[Versuchsnotiz](experiments/conti-constrained-sweep.md) ·
+[Entscheidung](decisions/conti-constrained-sweep.md) ·
+[Issue #31](https://github.com/anton-seifert/LAMA_ITW/issues/31)
+
 ## Aktuelles Arbeitspaket · Issue #32
 
 Im Worktree `codex/issue-32-viermodul-axialprogression` enthält Feature-Commit

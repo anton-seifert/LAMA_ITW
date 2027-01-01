@@ -38,3 +38,6 @@ warp-check = [
 [tool.setuptools.packages.find]
 include = ["robots", "robots.*", "shared"]
 namespaces = false
+
+[tool.setuptools.package-data]
+"robots.conti" = ["sweep_kernel.c"]

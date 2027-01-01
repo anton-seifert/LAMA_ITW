@@ -14,6 +14,12 @@ Entscheidung hält fest, was daraus übernommen oder offengelassen wurde.
 - [Entscheidung zum VAST-Messpfad](decisions/conti-vast.md)
 - [GitHub Issue #27](https://github.com/anton-seifert/LAMA_ITW/issues/27)
 
+## Issue #31 · Kalibrierter CPU-Sweep
+
+- [Kalibrierter CPU-Sweep und Referenzvergleich](experiments/conti-constrained-sweep.md)
+- [Entscheidung zur kombinierten Sweep-Auswertung](decisions/conti-constrained-sweep.md)
+- [GitHub Issue #31](https://github.com/anton-seifert/LAMA_ITW/issues/31)
+
 ## Issue #32 · Viermodulmodell mit lokaler Axialprogression
 
 - [Viewer- und Mechanikversuch](experiments/conti-viermodul-axialprogression.md)
